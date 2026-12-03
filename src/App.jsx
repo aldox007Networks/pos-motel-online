@@ -2355,7 +2355,10 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
   }
 
   const tabs = esAdmin
-    ? [["monitoreo", "🖥️ Monitoreo"], ["ventas", "🛒 Ventas"], ["tickets", "🧾 Tickets"], ["inventario", "📦 Inventario"], ["almacen", "🏬 Almacén"], ["reportes", "📊 Estadísticas"], ["reportesdet", "📈 Reportes"], ["cortes", "🗂️ Cortes"], ["usuarios", "👥 Usuarios"]]
+    ? [["monitoreo", "🖥️ Monitoreo"], ["ventas", "🛒 Ventas"], ["tickets", "🧾 Tickets"], ["inventario", "📦 Inventario"], ["almacen", "🏬 Almacén"], ["reportes", "📊 Estadísticas"], ["cortes", "🗂️ Cortes"], ["usuarios", "👥 Usuarios"]]
+    // Nota: el menú "📈 Reportes" (view "reportesdet") se ocultó temporalmente
+    // a petición del usuario. El código de esa vista sigue abajo intacto; para
+    // volver a activarlo, agrega ["reportesdet", "📈 Reportes"] de nuevo aquí.
     : [["ventas", "🛒 Ventas"], ["miresumen", "🧾 Mi resumen"]];
 
   const marcaActiva = SUCURSALES[sucursal];
@@ -2471,57 +2474,80 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
                   </div>
                   {!m ? <div style={S.emptyCart}>Cargando…</div> : (
                     <>
-                      <div style={{ display: "flex", gap: 20, marginBottom: 10 }}>
-                        <div><div style={S.kpiLabel}>Total vendido</div><div style={{ ...S.kpiValor, color: s.color }}>{money(m.total)}</div></div>
-                        <div><div style={S.kpiLabel}>Ventas</div><div style={S.kpiValor}>{m.ventas}</div></div>
-                        <div><div style={S.kpiLabel}>Canceladas</div><div style={S.kpiValor}>{m.cancelados}</div></div>
+                      {/* ---- DATO PRINCIPAL: total vendido del día operativo ---- */}
+                      <div style={{ background: `${s.color}0D`, border: `1px solid ${s.color}33`, borderRadius: 12, padding: "14px 16px", marginBottom: 14 }}>
+                        <div style={S.kpiLabel}>Total vendido · hoy (7am–7am)</div>
+                        <div style={{ fontSize: 40, fontWeight: 900, color: s.color, fontFamily: "ui-monospace, monospace", lineHeight: 1.1, letterSpacing: -1 }}>{money(m.total)}</div>
+                        <div style={{ display: "flex", gap: 18, marginTop: 8 }}>
+                          <span style={{ fontSize: 14 }}><b style={{ fontSize: 18 }}>{m.ventas}</b> <span style={{ color: "#667" }}>ventas</span></span>
+                          <span style={{ fontSize: 14 }}><b style={{ fontSize: 18, color: m.cancelados > 0 ? "#E11D48" : "#111" }}>{m.cancelados}</b> <span style={{ color: "#667" }}>canceladas</span></span>
+                        </div>
                       </div>
-                      <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
-                        <span style={{ fontSize: 13, background: "#F0FDF4", color: "#0E9F6E", fontWeight: 700, padding: "4px 10px", borderRadius: 8 }}>💵 {money(m.efectivo || 0)}</span>
-                        <span style={{ fontSize: 13, background: "#EFF6FF", color: "#2563EB", fontWeight: 700, padding: "4px 10px", borderRadius: 8 }}>🏦 {money(m.transferencia || 0)}</span>
-                        <span style={{ fontSize: 13, background: "#FEF9C3", color: "#B8860B", fontWeight: 700, padding: "4px 10px", borderRadius: 8 }}>🎁 {money(m.cortesia || 0)}</span>
+
+                      {/* ---- Desglose por método de pago ---- */}
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 14 }}>
+                        <div style={{ background: "#F0FDF4", borderRadius: 10, padding: "8px 10px", textAlign: "center" }}>
+                          <div style={{ fontSize: 11, color: "#0E9F6E", fontWeight: 700 }}>💵 EFECTIVO</div>
+                          <div style={{ fontSize: 17, fontWeight: 800, color: "#0E7A54", fontFamily: "ui-monospace, monospace" }}>{money(m.efectivo || 0)}</div>
+                        </div>
+                        <div style={{ background: "#EFF6FF", borderRadius: 10, padding: "8px 10px", textAlign: "center" }}>
+                          <div style={{ fontSize: 11, color: "#2563EB", fontWeight: 700 }}>🏦 TRANSFER.</div>
+                          <div style={{ fontSize: 17, fontWeight: 800, color: "#1D4ED8", fontFamily: "ui-monospace, monospace" }}>{money(m.transferencia || 0)}</div>
+                        </div>
+                        <div style={{ background: "#FEF9C3", borderRadius: 10, padding: "8px 10px", textAlign: "center" }}>
+                          <div style={{ fontSize: 11, color: "#B8860B", fontWeight: 700 }}>🎁 CORTESÍA</div>
+                          <div style={{ fontSize: 17, fontWeight: 800, color: "#92700A", fontFamily: "ui-monospace, monospace" }}>{money(m.cortesia || 0)}</div>
+                        </div>
                       </div>
+
                       {m.bajos.length > 0 && (
-                        <div style={S.alertaStock}>
-                          ⚠ Stock bajo: {m.bajos.slice(0, 4).map((p) => `${p.nombre} (${p.stock})`).join(", ")}
+                        <div style={{ ...S.alertaStock, marginBottom: 14 }}>
+                          ⚠ <b>Stock bajo:</b> {m.bajos.slice(0, 4).map((p) => `${p.nombre} (${p.stock})`).join(", ")}
                           {m.bajos.length > 4 && ` y ${m.bajos.length - 4} más`}
                         </div>
                       )}
-                      {/* Desglose por turno del día operativo (el activo + los anteriores) */}
-                      <div style={{ ...S.kpiLabel, marginTop: 10 }}>Ventas por turno (día 7am–7am)</div>
+
+                      {/* ---- Ventas por turno (el activo resaltado) ---- */}
+                      <div style={S.secTitle}>Ventas por turno</div>
                       {m.porTurno && TURNOS.map((tn) => {
                         const pt = m.porTurno[tn.n] || { ventas: 0, total: 0 };
                         const esActivo = m.turnoAct === tn.n;
                         return (
-                          <div key={tn.n} style={{ ...S.corteRow, fontSize: 13, background: esActivo ? "#FFFBEB" : "transparent", borderRadius: esActivo ? 6 : 0, padding: esActivo ? "4px 6px" : undefined }}>
-                            <span style={{ fontWeight: esActivo ? 800 : 400 }}>
-                              {esActivo ? "▶ " : ""}{tn.nombre} <span style={{ color: "#8A93A3", fontSize: 11 }}>({tn.rango})</span>{esActivo ? " · EN CURSO" : ""}
+                          <div key={tn.n} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, fontSize: 14, padding: esActivo ? "8px 10px" : "7px 10px", marginBottom: 4, background: esActivo ? "#FFFBEB" : "#F7F8FA", borderLeft: esActivo ? `4px solid ${s.color}` : "4px solid transparent", borderRadius: 8 }}>
+                            <span style={{ fontWeight: esActivo ? 800 : 600, minWidth: 0 }}>
+                              {esActivo && <span style={{ color: s.color }}>▶ </span>}{tn.nombre}
+                              {esActivo && <span style={{ color: s.color, fontSize: 11, fontWeight: 800 }}> · EN CURSO</span>}
+                              <span style={{ display: "block", color: "#99A0AD", fontSize: 11, fontWeight: 400 }}>{tn.rango}</span>
                             </span>
-                            <b>{money(pt.total)} · {pt.ventas} v</b>
+                            <b style={{ fontFamily: "ui-monospace, monospace", whiteSpace: "nowrap", textAlign: "right" }}>{money(pt.total)}<span style={{ color: "#99A0AD", fontWeight: 400, fontSize: 12 }}> · {pt.ventas}v</span></b>
                           </div>
                         );
                       })}
-                      <div style={{ ...S.kpiLabel, marginTop: 10 }}>Últimas ventas</div>
-                      {m.ultimos.length === 0 && <div style={{ fontSize: 13, color: "#8A93A3", padding: "6px 0" }}>Sin ventas hoy todavía.</div>}
+
+                      {/* ---- Últimas ventas ---- */}
+                      <div style={{ ...S.secTitle, marginTop: 16 }}>Últimas ventas</div>
+                      {m.ultimos.length === 0 && <div style={{ fontSize: 14, color: "#8A93A3", padding: "6px 0" }}>Sin ventas hoy todavía.</div>}
                       {m.ultimos.map((t) => (
-                        <div key={t.id} style={{ ...S.corteRow, fontSize: 13, opacity: t.cancelado ? 0.5 : 1 }}>
-                          <span>#{String(t.folio).padStart(4, "0")} · {horaStr(t.fecha)} · {t.cajera}</span>
-                          <b>{t.cancelado ? "CANCELADO" : money(t.total)}</b>
+                        <div key={t.id} style={{ ...S.corteRow, fontSize: 14, opacity: t.cancelado ? 0.5 : 1 }}>
+                          <span><b style={{ fontFamily: "ui-monospace, monospace", color: s.color }}>#{String(t.folio).padStart(4, "0")}</b> <span style={{ color: "#667" }}>· {horaStr(t.fecha)} · {t.cajera}</span></span>
+                          <b style={{ fontFamily: "ui-monospace, monospace" }}>{t.cancelado ? "CANCELADO" : money(t.total)}</b>
                         </div>
                       ))}
-                      <div style={{ ...S.kpiLabel, marginTop: 10 }}>Últimos cortes</div>
-                      <div style={{ fontSize: 11, color: "#8A93A3", marginBottom: 4 }}>Cada corte muestra el periodo real que cubrió: apertura → cierre.</div>
+
+                      {/* ---- Últimos cortes ---- */}
+                      <div style={{ ...S.secTitle, marginTop: 16 }}>Últimos cortes</div>
+                      <div style={{ fontSize: 11, color: "#8A93A3", marginBottom: 6 }}>Periodo real que cubrió: apertura → cierre.</div>
                       {m.cortes.map((c, i) => {
                         const tn = TURNOS.find((x) => x.n === c.turno);
                         return (
-                          <div key={i} style={{ ...S.corteRow, fontSize: 13 }}>
+                          <div key={i} style={{ ...S.corteRow, fontSize: 14, alignItems: "flex-start" }}>
                             <span>
-                              {c.cajera} · <b>{tn ? tn.nombre : "T" + c.turno}</b><br />
-                              <span style={{ fontSize: 11, color: "#667" }}>
+                              <b>{c.cajera}</b> · <span style={{ color: s.color, fontWeight: 700 }}>{tn ? tn.nombre : "T" + c.turno}</span><br />
+                              <span style={{ fontSize: 11, color: "#99A0AD" }}>
                                 {c.abierto_en ? `Abrió ${fechaLarga(c.abierto_en)} → ` : ""}Cerró {fechaLarga(c.fecha)}
                               </span>
                             </span>
-                            <b>{money(c.total)}</b>
+                            <b style={{ fontFamily: "ui-monospace, monospace", whiteSpace: "nowrap" }}>{money(c.total)}</b>
                           </div>
                         );
                       })}
@@ -5034,6 +5060,7 @@ const S = {
   repGrid2: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 },
   card: { background: "#fff", borderRadius: 14, padding: 18, boxShadow: "0 1px 4px rgba(20,33,61,.12)" },
   cardTitle: { fontSize: 18, fontWeight: 800, marginBottom: 12 },
+  secTitle: { fontSize: 13, fontWeight: 800, color: "#374151", textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6, paddingBottom: 4, borderBottom: "2px solid #EEF0F4" },
   corteRow: { display: "flex", justifyContent: "space-between", padding: "8px 0", borderBottom: "1px solid #F2F4F8", fontSize: 15 },
   barTrack: { height: 8, background: "#EEF1F5", borderRadius: 6, marginTop: 4 },
   barFill: { height: 8, background: "linear-gradient(90deg,#0E9F6E,#FCA311)", borderRadius: 6 },
