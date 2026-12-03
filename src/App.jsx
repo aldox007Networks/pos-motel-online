@@ -35,6 +35,9 @@ const diasTexto = (dias) => {
 };
 // Categorías principales que agrupan las subcategorías
 const CATEGORIAS_PRINCIPALES = ["Cerveza", "Sex Shop", "Venta", "Condones y Lubricantes"];
+// Etiqueta para los productos que no tienen una categoría principal asignada.
+// En el corte / "Ventas por categoría" se muestran bajo este nombre, al final.
+const CAT_EXTRAS = "Extras";
 // Unidades de compra para productos porcionados (opciones fijas, no se teclean)
 const UNIDADES_COMPRA = ["Paquete", "Bolsa", "Kilogramo", "Gramo", "Caja", "Pieza", "Litro", "Charola", "Costal"];
 // Mapa de respaldo subcategoría → principal (por si una categoría no tiene 'principal' en la BD)
@@ -730,9 +733,9 @@ export default function App() {
   const principalDeItem = (it) => {
     const prod = products.find((p) => p.codigo === it.codigo || p.nombre === it.nombre);
     const subcat = prod?.categoria || it.categoria || null;
-    if (!subcat) return "Sin categoría";
+    if (!subcat) return CAT_EXTRAS;
     const cat = categorias.find((c) => _normCat(c.nombre) === _normCat(subcat));
-    return (cat && cat.principal) || principalDeSubcat(subcat) || "Sin categoría";
+    return (cat && cat.principal) || principalDeSubcat(subcat) || CAT_EXTRAS;
   };
 
   // Cálculos del reporte (sobre los tickets cargados del periodo)
@@ -783,12 +786,12 @@ export default function App() {
       (t.combos_aplicados || []).forEach((c) => {
         const desc = Number(c.descuento || 0);
         if (desc <= 0) return;
-        const cat = c.categoria_principal || "Sin categoría";
+        const cat = c.categoria_principal || CAT_EXTRAS;
         if (!cats[cat]) cats[cat] = { nombre: cat, cant: 0, importe: 0 };
         cats[cat].importe -= desc;
       });
     });
-    const ordenCat = [...CATEGORIAS_PRINCIPALES, "Sin categoría"];
+    const ordenCat = [...CATEGORIAS_PRINCIPALES, CAT_EXTRAS];
     return {
       total: validos.reduce((s, t) => s + Number(t.total), 0),
       numVentas: validos.length,
@@ -895,14 +898,14 @@ export default function App() {
       const prinDe = (it) => {
         const prod = (prods || []).find((p) => p.codigo === it.codigo || p.nombre === it.nombre);
         const subcat = prod?.categoria || it.categoria || null;
-        if (!subcat) return "Sin categoría";
+        if (!subcat) return CAT_EXTRAS;
         const cat = categorias.find((c) => _normCat(c.nombre) === _normCat(subcat));
-        return (cat && cat.principal) || principalDeSubcat(subcat) || "Sin categoría";
+        return (cat && cat.principal) || principalDeSubcat(subcat) || CAT_EXTRAS;
       };
       const accCat = {};
       validos.forEach((x) => { if ((x.metodo_pago || "efectivo") === "cortesia") return;
         (x.items || []).forEach((it) => { const pr = prinDe(it); accCat[pr] = (accCat[pr] || 0) + Number(it.precio) * Number(it.cant); }); });
-      const ordenCat = [...CATEGORIAS_PRINCIPALES, "Sin categoría"];
+      const ordenCat = [...CATEGORIAS_PRINCIPALES, CAT_EXTRAS];
       const porCategoria = Object.entries(accCat).sort((a, b) => ordenCat.indexOf(a[0]) - ordenCat.indexOf(b[0])).map(([nombre, total]) => ({ nombre, total }));
       const corte = {
         sucursal: t.sucursal, turno: t.turno || turnoActual(), cajera: t.cajera_nombre + " (cierre forzado)",
@@ -1100,7 +1103,7 @@ export default function App() {
         const descuento = Math.max(0, (precioNormal - Number(combo.precio))) * veces;
         // categoría principal del combo = la de su primer producto
         const primer = (combo.items || [])[0];
-        const catPrincipal = primer ? principalDeItem({ codigo: primer.codigo, nombre: primer.nombre }) : "Sin categoría";
+        const catPrincipal = primer ? principalDeItem({ codigo: primer.codigo, nombre: primer.nombre }) : CAT_EXTRAS;
         return { nombre: combo.nombre, precio: Number(combo.precio), veces, descuento, categoria_principal: catPrincipal };
       }).filter(Boolean);
       const t = {
@@ -1274,12 +1277,12 @@ export default function App() {
       (t.combos_aplicados || []).forEach((c) => {
         const desc = Number(c.descuento || 0);
         if (desc <= 0) return;
-        const cat = c.categoria_principal || "Sin categoría";
+        const cat = c.categoria_principal || CAT_EXTRAS;
         acc[cat] = (acc[cat] || 0) - desc;
       });
     });
-    // ordenar: las principales en el orden definido, y "Sin categoría" al final
-    const orden = [...CATEGORIAS_PRINCIPALES, "Sin categoría"];
+    // ordenar: las principales en el orden definido, y "Extras" al final
+    const orden = [...CATEGORIAS_PRINCIPALES, CAT_EXTRAS];
     return Object.entries(acc)
       .filter(([, total]) => Math.abs(total) > 0.001) // quitar categorías que quedaron en 0
       .sort((a, b) => orden.indexOf(a[0]) - orden.indexOf(b[0]))
