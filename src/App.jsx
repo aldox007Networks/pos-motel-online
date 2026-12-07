@@ -1117,14 +1117,23 @@ export default function App() {
       };
       const { data, error } = await supabase.from("tickets").insert(t).select().single();
       if (error) throw error;
-      // descontar stock de forma ATÓMICA (la base resta sobre su valor real)
+      // descontar stock de forma ATÓMICA (la base resta sobre su valor real).
+      // Verificamos el error de CADA descuento: antes se ignoraba, así que si
+      // un producto fallaba al descontarse (ej. id inválido o stock NULL) la
+      // venta quedaba registrada pero el stock no bajaba, sin avisar a nadie.
+      const fallaron = [];
       for (const it of cart) {
-        await supabase.rpc("ajustar_stock_producto", { p_id: it.id, p_delta: -it.cant });
+        const { error: eStk } = await supabase.rpc("ajustar_stock_producto", { p_id: it.id, p_delta: -it.cant });
+        if (eStk) { fallaron.push(it.nombre); console.error("No se descontó stock de", it.nombre, it.id, eStk); }
       }
       setProducts((ps) => ps.map((p) => {
         const it = cart.find((x) => x.id === p.id);
-        return it ? { ...p, stock: p.stock - it.cant } : p;
+        // solo actualizamos en pantalla los que SÍ se descontaron bien
+        return it && !fallaron.includes(it.nombre) ? { ...p, stock: p.stock - it.cant } : p;
       }));
+      if (fallaron.length) {
+        setErrorMsg("⚠ La venta se registró, pero NO se pudo descontar el inventario de: " + fallaron.join(", ") + ". Avisa al administrador para ajustar el stock de ese producto.");
+      }
       setTickets((ts) => ts.some((x) => x.id === data.id) ? ts : [data, ...ts]);
       setCart([]); setConfirmVenta(false); setTicketListo(data); setCombosAplicados([]);
       setHabitacion(null); // volver al panel de habitaciones
@@ -2358,10 +2367,7 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
   }
 
   const tabs = esAdmin
-    ? [["monitoreo", "🖥️ Monitoreo"], ["ventas", "🛒 Ventas"], ["tickets", "🧾 Tickets"], ["inventario", "📦 Inventario"], ["almacen", "🏬 Almacén"], ["reportes", "📊 Estadísticas"], ["cortes", "🗂️ Cortes"], ["usuarios", "👥 Usuarios"]]
-    // Nota: el menú "📈 Reportes" (view "reportesdet") se ocultó temporalmente
-    // a petición del usuario. El código de esa vista sigue abajo intacto; para
-    // volver a activarlo, agrega ["reportesdet", "📈 Reportes"] de nuevo aquí.
+    ? [["monitoreo", "🖥️ Monitoreo"], ["ventas", "🛒 Ventas"], ["tickets", "🧾 Tickets"], ["inventario", "📦 Inventario"], ["almacen", "🏬 Almacén"], ["reportes", "📊 Estadísticas"], ["reportesdet", "📈 Reportes"], ["cortes", "🗂️ Cortes"], ["usuarios", "👥 Usuarios"]]
     : [["ventas", "🛒 Ventas"], ["miresumen", "🧾 Mi resumen"]];
 
   const marcaActiva = SUCURSALES[sucursal];
