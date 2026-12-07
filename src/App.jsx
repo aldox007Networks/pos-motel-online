@@ -219,6 +219,7 @@ export default function App() {
   const [turnosAbiertos, setTurnosAbiertos] = useState([]);
   const [mermaModal, setMermaModal] = useState(null); // {producto?, cantidad, momento, nota}
   const [mermasPos, setMermasPos] = useState([]);
+  const [ajusteModal, setAjusteModal] = useState(null); // {producto, fisico, motivo, nota} - ajuste de inventario por conteo
   const [procesando, setProcesando] = useState(false);
   const [cancelarModal, setCancelarModal] = useState(null); // {ticket, motivo, nota}
   const [verTicket, setVerTicket] = useState(null); // ticket a visualizar/imprimir desde el historial
@@ -1170,6 +1171,39 @@ export default function App() {
       setErrorMsg(`✓ Merma registrada: ${cant} u de "${p.nombre}". Descontado del inventario.`);
     } catch (err) {
       setErrorMsg("No se pudo registrar la merma: " + (err?.message || ""));
+    }
+    setProcesando(false);
+  };
+
+  // Ajuste de inventario por conteo físico: deja el stock en la cantidad
+  // REAL contada (sube o baja), y lo registra en la auditoría ajustes_inventario
+  // con motivo y nota. Para corregir descuadres (doble captura, error, conteo).
+  const ejecutarAjuste = async () => {
+    if (procesando) return;
+    const p = ajusteModal?.producto;
+    if (!p) { setErrorMsg("No hay producto seleccionado para ajustar."); return; }
+    const fisico = ajusteModal.fisico === "" || ajusteModal.fisico == null ? null : Number(ajusteModal.fisico);
+    if (fisico == null || isNaN(fisico) || fisico < 0) { setErrorMsg("Indica la cantidad física real contada (0 o más)."); return; }
+    if (!(ajusteModal.motivo || "").trim()) { setErrorMsg("Elige el motivo del ajuste."); return; }
+    const anterior = Number(p.stock) || 0;
+    const delta = fisico - anterior; // + sube, - baja
+    if (delta === 0) { setErrorMsg("El stock del sistema ya coincide con el físico. No hay nada que ajustar."); return; }
+    setProcesando(true); setErrorMsg("");
+    try {
+      // aplicar el ajuste de forma atómica sobre el valor real de la base
+      const { error } = await supabase.rpc("ajustar_stock_producto", { p_id: p.id, p_delta: delta });
+      if (error) throw error;
+      // registrar en auditoría
+      await supabase.from("ajustes_inventario").insert({
+        sucursal, producto_id: p.id, nombre: p.nombre, codigo: p.codigo,
+        stock_anterior: anterior, stock_nuevo: fisico, delta,
+        motivo: ajusteModal.motivo, nota: (ajusteModal.nota || "").trim(), usuario: perfil.nombre,
+      });
+      setProducts((ps) => ps.map((x) => (x.id === p.id ? { ...x, stock: fisico } : x)));
+      setAjusteModal(null);
+      setErrorMsg(`✓ Ajuste registrado: "${p.nombre}" pasó de ${anterior} a ${fisico} (${delta > 0 ? "+" : ""}${delta}). Queda en la auditoría.`);
+    } catch (err) {
+      setErrorMsg("No se pudo aplicar el ajuste: " + (err?.message || ""));
     }
     setProcesando(false);
   };
@@ -3173,6 +3207,11 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
                       onClick={() => setRegresarAlm({ producto: p, cantidad: "", motivo: "", nota: "" })}>
                       ↩ Regresar al almacén
                     </button>{" "}
+                    <button style={{ ...S.miniBtn, borderColor: "#6D28D9", color: "#6D28D9", fontWeight: 700 }}
+                      onClick={() => setAjusteModal({ producto: p, fisico: String(p.stock), motivo: "", nota: "" })}
+                      title="Ajustar el stock a la cantidad física real contada (queda auditado)">
+                      ⚖️ Ajustar
+                    </button>{" "}
                     <button style={S.miniBtn} onClick={() => setLabelFor(p)}>🏷️</button>{" "}
                     <button style={S.miniBtn} onClick={() => setForm({ ...p, precio: String(p.precio), stock: String(p.stock), stock_min: String(p.stock_min), stock_max: String(p.stock_max || "") })}>✏️</button>{" "}
                     <button style={S.miniBtn} onClick={() => setEliminarPOS({ producto: p, causa: "" })}>🗑️</button>
@@ -4093,6 +4132,53 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
 
       {/* ---------- eliminar producto del POS (con causa y retorno al almacén) ---------- */}
       {/* ---------- regresar artículos al almacén general (sin eliminar) ---------- */}
+      {ajusteModal && (() => {
+        const anterior = Number(ajusteModal.producto.stock) || 0;
+        const fisicoNum = ajusteModal.fisico === "" ? null : Number(ajusteModal.fisico);
+        const delta = (fisicoNum == null || isNaN(fisicoNum)) ? null : fisicoNum - anterior;
+        return (
+        <div style={S.overlay} className="no-print">
+          <div style={S.modal}>
+            <div style={S.modalTitle}>⚖️ Ajustar inventario: {ajusteModal.producto.nombre}</div>
+            <div style={{ fontSize: 14, marginBottom: 10 }}>
+              El sistema marca <b>{anterior}</b> u. Escribe la cantidad <b>física real</b> que contaste; el stock quedará en ese número y la diferencia se guarda en la auditoría. Úsalo para corregir descuadres (doble captura, error, conteo). No manda ni trae del almacén.
+            </div>
+            <label style={S.label}>Cantidad física real contada *</label>
+            <input type="number" style={S.bigInput} value={ajusteModal.fisico} autoFocus
+              onChange={(e) => setAjusteModal({ ...ajusteModal, fisico: e.target.value })} />
+            {delta != null && !isNaN(delta) && delta !== 0 && (
+              <div style={{ fontSize: 14, marginTop: 6, fontWeight: 700, color: delta < 0 ? "#E11D48" : "#0E9F6E" }}>
+                Ajuste: {delta > 0 ? "+" : ""}{delta} u ({anterior} → {fisicoNum})
+              </div>
+            )}
+            {delta === 0 && <div style={{ fontSize: 13, marginTop: 6, color: "#8A93A3" }}>Igual al sistema: no hay nada que ajustar.</div>}
+            <label style={S.label}>Motivo del ajuste *</label>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              {[["conteo_fisico", "📋 Conteo físico"], ["doble_captura", "🔁 Doble captura"], ["error_captura", "⌨️ Error de captura"], ["otro", "❓ Otro"]].map(([k, label]) => (
+                <button key={k} style={{ ...S.methodBtn, ...(ajusteModal.motivo === k ? { borderColor: "#6D28D9", background: "#F5F3FF", color: "#6D28D9" } : {}) }}
+                  onClick={() => setAjusteModal({ ...ajusteModal, motivo: k })}>{label}</button>
+              ))}
+            </div>
+            <label style={S.label}>Descripción / nota</label>
+            <input style={S.input} value={ajusteModal.nota}
+              placeholder="Ej. doble captura del 05/12 (ingreso directo + traspaso del mismo lote)…"
+              onChange={(e) => setAjusteModal({ ...ajusteModal, nota: e.target.value })} />
+            <div style={{ fontSize: 12, color: "#8A93A3", marginTop: 8 }}>
+              Queda registrado con tu nombre, fecha, de cuánto a cuánto y el motivo.
+            </div>
+            <div style={S.modalActions}>
+              <button style={S.ghostBtn} onClick={() => setAjusteModal(null)}>Cancelar</button>
+              <button style={{ ...S.payBtn, background: "#6D28D9", opacity: (ajusteModal.motivo && delta != null && !isNaN(delta) && delta !== 0 && !procesando) ? 1 : 0.4 }}
+                disabled={!(ajusteModal.motivo && delta != null && !isNaN(delta) && delta !== 0) || procesando}
+                onClick={ejecutarAjuste}>
+                {procesando ? "Procesando…" : "⚖️ Aplicar ajuste"}
+              </button>
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+
       {regresarAlm && (
         <div style={S.overlay} className="no-print">
           <div style={S.modal}>
