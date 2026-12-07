@@ -1585,7 +1585,10 @@ export default function App() {
     };
     let guardado;
     if (form.id) {
-      const { data, error } = await supabase.from("productos").update(p).eq("id", form.id).select().single();
+      // Al EDITAR no tocamos el stock: se cambia solo con ⚖️ Ajustar o traspaso,
+      // para que ninguna edición sobrescriba el inventario sin dejar rastro.
+      const { stock: _omitStock, ...pSinStock } = p;
+      const { data, error } = await supabase.from("productos").update(pSinStock).eq("id", form.id).select().single();
       if (error) { setErrorMsg("No se pudo guardar: " + error.message); return; }
       guardado = data;
       setProducts((ps) => ps.map((x) => (x.id === form.id ? data : x)));
@@ -3199,9 +3202,13 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
                   </td>
                   <td style={{ ...S.td, textAlign: "center", fontFamily: "monospace", fontSize: 13 }}>{p.stock_min} / {p.stock_max || "—"}</td>
                   <td style={{ ...S.td, textAlign: "center", whiteSpace: "nowrap" }}>
+                    {/* El "Resurtir" directo se eliminó: ahora TODO el stock entra
+                        por traspaso desde la pantalla Almacén, para que la mercancía
+                        quede trazada y no se pueda duplicar el inventario. */}
                     <button style={{ ...S.miniBtn, borderColor: "#0E9F6E", color: "#0E9F6E", fontWeight: 700 }}
-                      onClick={() => setResurtir({ producto: p, cantidad: p.stock_max > p.stock ? String(p.stock_max - p.stock) : "", nota: "" })}>
-                      📥 Resurtir
+                      onClick={() => setView("almacen")}
+                      title="Para surtir stock, hazlo desde Almacén con 'Traspasar' (así se descuenta del almacén y queda trazado)">
+                      📥 Surtir (ir a Almacén)
                     </button>{" "}
                     <button style={{ ...S.miniBtn, borderColor: "#B8860B", color: "#B8860B", fontWeight: 700 }}
                       onClick={() => setRegresarAlm({ producto: p, cantidad: "", motivo: "", nota: "" })}>
@@ -3364,8 +3371,13 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
             <div style={S.formRow}>
               <div style={{ flex: 1 }}><label style={S.label}>Precio *</label>
                 <input type="number" style={S.input} value={form.precio} onChange={(e) => setForm({ ...form, precio: e.target.value })} /></div>
-              <div style={{ flex: 1 }}><label style={S.label}>Stock</label>
-                <input type="number" style={S.input} value={form.stock} onChange={(e) => setForm({ ...form, stock: e.target.value })} /></div>
+              {/* El stock SOLO se captura al crear el producto (stock inicial).
+                  Al editar uno existente NO se puede tocar aquí: para cambiarlo
+                  se usa ⚖️ Ajustar (auditado) o un traspaso. Evita descuadres. */}
+              {!form.id && (
+                <div style={{ flex: 1 }}><label style={S.label}>Stock inicial</label>
+                  <input type="number" style={S.input} value={form.stock} onChange={(e) => setForm({ ...form, stock: e.target.value })} /></div>
+              )}
               <div style={{ flex: 1 }}><label style={S.label}>Stock mín.</label>
                 <input type="number" style={S.input} value={form.stock_min} onChange={(e) => setForm({ ...form, stock_min: e.target.value })} /></div>
               <div style={{ flex: 1 }}><label style={S.label}>Stock máx.</label>
