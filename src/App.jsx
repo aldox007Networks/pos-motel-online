@@ -793,6 +793,18 @@ export default function App() {
       });
     });
     const ordenCat = [...CATEGORIAS_PRINCIPALES, CAT_EXTRAS];
+    // Cortesías: cada ticket marcado como cortesía (dinero que NO entró a caja).
+    // Lista detallada para control: fecha, habitación, folio, cajera, autoriza, importe.
+    const cortesias = validos
+      .filter((t) => (t.metodo_pago || "efectivo") === "cortesia")
+      .map((t) => ({
+        folio: t.folio, fecha: t.fecha, habitacion: t.habitacion || "—",
+        cajera: t.cajera, turno: t.turno, autoriza: t.cortesia_autoriza || "—",
+        total: Number(t.total),
+        items: (t.items || []).map((it) => `${it.cant}× ${it.nombre}`).join(", "),
+      }))
+      .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
+    const totalCortesias = cortesias.reduce((s, c) => s + c.total, 0);
     return {
       total: validos.reduce((s, t) => s + Number(t.total), 0),
       numVentas: validos.length,
@@ -804,6 +816,7 @@ export default function App() {
       cortes: Object.values(porCorte).sort((a, b) => String(b.primera).localeCompare(String(a.primera))),
       categorias: Object.values(cats).filter((c) => Math.abs(c.importe) > 0.001)
         .sort((a, b) => ordenCat.indexOf(a.nombre) - ordenCat.indexOf(b.nombre)),
+      cortesias, totalCortesias,
     };
   }, [repTickets]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1848,6 +1861,7 @@ export default function App() {
       { row: ["EFECTIVO (en caja)", money(c.total_efectivo || 0).replace("MX$", "$")], bold: true, size: 2 },
       { row: ["Transferencia", money(c.total_transferencia || 0).replace("MX$", "$")] },
       { row: ["Cortesia", money(c.total_cortesia || 0).replace("MX$", "$")] },
+      { t: "(no se suman al total de la venta)", align: "left" },
     ];
     if ((c.por_categoria || []).length > 0) {
       L.push({ hr: true });
@@ -2883,6 +2897,7 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
               <div style={{ ...S.tkRow, fontWeight: 800, fontSize: 16 }}><span>EFECTIVO (en caja)</span><span>{money(cortePrevia.total_efectivo || 0)}</span></div>
               <div style={S.tkRow}><span>Transferencia</span><span>{money(cortePrevia.total_transferencia || 0)}</span></div>
               <div style={S.tkRow}><span>Cortesía</span><span>{money(cortePrevia.total_cortesia || 0)}</span></div>
+              <div style={{ fontSize: 11, color: "#8A93A3", marginTop: -2, marginBottom: 2 }}>no se suman al total de la venta</div>
               {(cortePrevia.por_categoria || []).length > 0 && (
                 <>
                   <hr style={S.hr} />
@@ -2963,6 +2978,7 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
               <div style={{ ...S.tkRow, fontWeight: 800, fontSize: 16 }}><span>EFECTIVO (en caja)</span><span>{money(corteVista.total_efectivo || 0)}</span></div>
               <div style={S.tkRow}><span>Transferencia</span><span>{money(corteVista.total_transferencia || 0)}</span></div>
               <div style={S.tkRow}><span>Cortesía</span><span>{money(corteVista.total_cortesia || 0)}</span></div>
+              <div style={{ fontSize: 11, color: "#8A93A3", marginTop: -2, marginBottom: 2 }}>no se suman al total de la venta</div>
               {(corteVista.por_categoria || []).length > 0 && (
                 <>
                   <hr style={S.hr} />
@@ -4552,7 +4568,7 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
               <>
                 <div style={{ marginTop: 14, marginBottom: 6, fontSize: 13, fontWeight: 700, color: "#14213D" }}>Tipo de reporte:</div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  {[["completo", "📋 Completo"], ["cajera", "👤 Por cajera"], ["articulo", "📦 Por artículo"], ["corte", "🗂️ Por corte"], ["categoria", "🏷️ Por categoría"]].map(([k, label]) => (
+                  {[["completo", "📋 Completo"], ["cajera", "👤 Por cajera"], ["articulo", "📦 Por artículo"], ["corte", "🗂️ Por corte"], ["categoria", "🏷️ Por categoría"], ["cortesias", "🎁 Cortesías"]].map(([k, label]) => (
                     <button key={k} onClick={() => setRepTipo(k)}
                       style={{ ...S.catChip, ...(repTipo === k ? { background: "#14213D", color: "#fff", borderColor: "#14213D" } : {}) }}>
                       {label}
@@ -4575,7 +4591,7 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
               <div style={{ textAlign: "center", marginBottom: 16 }}>
                 <div style={{ fontSize: 22, fontWeight: 800 }}>{marcaActiva.nombre}</div>
                 <div style={{ fontSize: 15 }}>{
-                  { completo: "Reporte de ventas", cajera: "Reporte de ventas por cajera", articulo: "Reporte de ventas por artículo", corte: "Resumen de ventas por corte", categoria: "Resumen de ventas por categoría" }[repTipo]
+                  { completo: "Reporte de ventas", cajera: "Reporte de ventas por cajera", articulo: "Reporte de ventas por artículo", corte: "Resumen de ventas por corte", categoria: "Resumen de ventas por categoría", cortesias: "Registro de cortesías" }[repTipo]
                 }</div>
                 <div style={{ fontSize: 13, color: "#667" }}>Del {repDesde} al {repHasta}</div>
               </div>
@@ -4697,6 +4713,48 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
                     <tfoot><tr><td style={{ ...S.td, fontWeight: 800 }}>TOTAL</td><td style={{ ...S.td, textAlign: "center", fontWeight: 800 }}>{repCalc.categorias.reduce((s, c) => s + c.cant, 0)}</td><td style={{ ...S.td, textAlign: "right", fontWeight: 800 }}>{money(repCalc.categorias.reduce((s, c) => s + c.importe, 0))}</td><td style={S.td}></td></tr></tfoot>
                   </table>
                   <div style={{ fontSize: 12, color: "#8A93A3", marginTop: 6 }}>Las categorías son las principales (Cerveza, Sex Shop, Venta, Condones y Lubricantes). No incluye cortesías; los combos descuentan su ahorro en su categoría.</div>
+                </div>
+              )}
+
+              {/* === REGISTRO DE CORTESÍAS === */}
+              {(repTipo === "completo" || repTipo === "cortesias") && (
+                <div style={{ ...S.card, marginTop: 16 }}>
+                  <div style={S.cardTitle}>🎁 Registro de cortesías</div>
+                  <div style={{ fontSize: 13, color: "#667", marginBottom: 10 }}>
+                    Dinero que NO entró a caja. No se suma al total de ventas. Sirve para revisar este gasto.
+                  </div>
+                  {repCalc.cortesias.length === 0 ? (
+                    <div style={{ fontSize: 14, color: "#8A93A3", padding: "8px 0" }}>No hubo cortesías en este periodo.</div>
+                  ) : (
+                    <>
+                      <table style={S.table}>
+                        <thead><tr>
+                          <th style={S.th}>Folio</th><th style={S.th}>Fecha / hora</th><th style={S.th}>Habitación</th>
+                          <th style={S.th}>Producto(s)</th><th style={S.th}>Cajera</th><th style={S.thC}>Turno</th>
+                          <th style={S.th}>Autoriza</th><th style={S.thR}>Importe</th>
+                        </tr></thead>
+                        <tbody>
+                          {repCalc.cortesias.map((c, i) => (
+                            <tr key={i}>
+                              <td style={{ ...S.td, fontFamily: "monospace" }}>#{String(c.folio).padStart(4, "0")}</td>
+                              <td style={S.td}>{fechaLarga(c.fecha)}</td>
+                              <td style={{ ...S.td, fontWeight: 700 }}>{c.habitacion}</td>
+                              <td style={{ ...S.td, fontSize: 12 }}>{c.items}</td>
+                              <td style={S.td}>{c.cajera}</td>
+                              <td style={{ ...S.td, textAlign: "center" }}>T{c.turno}</td>
+                              <td style={S.td}>{c.autoriza}</td>
+                              <td style={{ ...S.td, textAlign: "right", fontWeight: 700, color: "#B8860B" }}>{money(c.total)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                        <tfoot><tr>
+                          <td style={{ ...S.td, fontWeight: 800 }} colSpan={7}>TOTAL CORTESÍAS ({repCalc.cortesias.length})</td>
+                          <td style={{ ...S.td, textAlign: "right", fontWeight: 800, color: "#B8860B" }}>{money(repCalc.totalCortesias)}</td>
+                        </tr></tfoot>
+                      </table>
+                      <div style={{ fontSize: 12, color: "#8A93A3", marginTop: 6 }}>Cada fila es un ticket cobrado como cortesía. "Autoriza" indica quién la aprobó.</div>
+                    </>
+                  )}
                 </div>
               )}
 
