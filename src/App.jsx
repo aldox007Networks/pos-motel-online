@@ -2418,7 +2418,10 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
   }
 
   const tabs = esAdmin
-    ? [["monitoreo", "🖥️ Monitoreo"], ["ventas", "🛒 Ventas"], ["tickets", "🧾 Tickets"], ["inventario", "📦 Inventario"], ["almacen", "🏬 Almacén"], ["reportes", "📊 Estadísticas"], ["reportesdet", "📈 Reportes"], ["cortes", "🗂️ Cortes"], ["usuarios", "👥 Usuarios"]]
+    ? [["monitoreo", "🖥️ Monitoreo"], ["ventas", "🛒 Ventas"], ["tickets", "🧾 Tickets"], ["inventario", "📦 Inventario"], ["almacen", "🏬 Almacén"], ["reportes", "📊 Estadísticas"], ["cortes", "🗂️ Cortes"], ["usuarios", "👥 Usuarios"]]
+    // "📈 Reportes" (view "reportesdet") oculto temporalmente — se le harán cambios.
+    // El código de la vista sigue abajo intacto; para reactivarlo, vuelve a poner
+    // ["reportesdet", "📈 Reportes"] en la lista de arriba.
     : [["ventas", "🛒 Ventas"], ["miresumen", "🧾 Mi resumen"]];
 
   const marcaActiva = SUCURSALES[sucursal];
