@@ -2039,8 +2039,14 @@ export default function App() {
       L.push({ t: "VENTAS POR CATEGORIA", align: "center", bold: true });
       (c.por_categoria || []).forEach((cat) => L.push({ row: [cat.nombre, money(cat.total).replace("MX$", "$")] }));
     }
+    // Cortesías del turno como INFORMACIÓN (no suma al total vendido)
+    if (Number(c.total_cortesia || 0) > 0) {
+      L.push({ row: ["Cortesias (informativo)", money(c.total_cortesia).replace("MX$", "$")] });
+      L.push({ t: "  no suma al total vendido", align: "left" });
+    }
     L.push({ hr: true });
-    L.push({ row: ["TOTAL VENDIDO", money(c.total).replace("MX$", "$")], bold: true });
+    // "Total vendido" se quitó del ticket: causaba confusión con "Efectivo en
+    // caja" al momento del chequeo. El efectivo a entregar es lo que importa aquí.
     L.push({ row: ["Ventas", String(c.num_ventas)] });
     L.push({ row: ["Canceladas", String(c.cancelados)] });
     L.push({ hr: true });
@@ -3164,6 +3170,12 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
                   {(cortePrevia.por_categoria || []).map((c, i) => (
                     <div key={i} style={S.tkRow}><span>{c.nombre}</span><span><b>{money(c.total)}</b></span></div>
                   ))}
+                  {Number(cortePrevia.total_cortesia || 0) > 0 && (
+                    <div style={{ ...S.tkRow, color: "#92700A" }}>
+                      <span>Cortesías <span style={{ fontSize: 10 }}>(informativo)</span></span>
+                      <span><b>{money(cortePrevia.total_cortesia)}</b></span>
+                    </div>
+                  )}
                 </>
               )}
               <hr style={S.hr} />
@@ -3245,6 +3257,12 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
                   {(corteVista.por_categoria || []).map((c, i) => (
                     <div key={i} style={S.tkRow}><span>{c.nombre}</span><span><b>{money(c.total)}</b></span></div>
                   ))}
+                  {Number(corteVista.total_cortesia || 0) > 0 && (
+                    <div style={{ ...S.tkRow, color: "#92700A" }}>
+                      <span>Cortesías <span style={{ fontSize: 10 }}>(informativo)</span></span>
+                      <span><b>{money(corteVista.total_cortesia)}</b></span>
+                    </div>
+                  )}
                 </>
               )}
               <hr style={S.hr} />
