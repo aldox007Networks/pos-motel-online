@@ -419,7 +419,6 @@ export default function App() {
     if (!error) setCategorias(data || []);
   }, []);
   useEffect(() => { if (perfil) cargarCategorias(); }, [perfil, cargarCategorias]);
-  useEffect(() => { if (perfil) cargarReportesFaltantes(); }, [perfil, sucursal, cargarReportesFaltantes]);
 
   const cargarCombos = useCallback(async (suc) => {
     const { data, error } = await supabase.from("combos").select("*").eq("sucursal", suc).order("nombre");
@@ -1282,6 +1281,10 @@ export default function App() {
     const { data } = await q;
     if (data) setReportesFaltantes(data);
   }, [sucursal, esAdmin, perfil]);
+
+  // Cargar los reportes al entrar / cambiar de sucursal (va aquí, DESPUÉS de
+  // declarar la función; si se pone antes, truena con "Cannot access before init").
+  useEffect(() => { if (perfil) cargarReportesFaltantes(); }, [perfil, sucursal, cargarReportesFaltantes]);
 
   // Guardar un reporte de faltante. NO toca el stock: solo deja constancia
   // para que el supervisor lo revise y, si procede, ajuste con ⚖️ Ajustar.
