@@ -833,16 +833,23 @@ export default function App() {
     const ordenCat = [...CATEGORIAS_PRINCIPALES, CAT_EXTRAS];
     // Cortesías: cada ticket marcado como cortesía (dinero que NO entró a caja).
     // Lista detallada para control: fecha, habitación, folio, cajera, autoriza, importe.
+    // Cortesías: cualquier ticket que tenga artículos marcados como cortesía
+    // (incluye tickets mixtos). Solo cuenta esos artículos, no todo el ticket.
     const cortesias = validos
-      .filter((t) => (t.metodo_pago || "efectivo") === "cortesia")
-      .map((t) => ({
-        folio: t.folio, fecha: t.fecha, habitacion: t.habitacion || "—",
-        cajera: t.cajera, turno: t.turno, autoriza: t.cortesia_autoriza || "—",
-        total: Number(t.total),
-        // cantidad de piezas regaladas en este ticket
-        piezas: (t.items || []).reduce((s, it) => s + Number(it.cant || 0), 0),
-        items: (t.items || []).map((it) => `${it.cant}× ${it.nombre}`).join(", "),
-      }))
+      .map((t) => {
+        const itemsCort = (t.items || []).filter((it) => it.cortesia)
+          // compat: tickets viejos donde TODO el ticket era cortesía por método
+          .concat(((t.metodo_pago === "cortesia") && !(t.items || []).some((it) => it.cortesia)) ? (t.items || []) : []);
+        if (itemsCort.length === 0) return null;
+        return {
+          folio: t.folio, fecha: t.fecha, habitacion: t.habitacion || "—",
+          cajera: t.cajera, turno: t.turno, autoriza: t.cortesia_autoriza || "—",
+          total: itemsCort.reduce((s, it) => s + Number(it.precio) * Number(it.cant), 0),
+          piezas: itemsCort.reduce((s, it) => s + Number(it.cant || 0), 0),
+          items: itemsCort.map((it) => `${it.cant}× ${it.nombre}`).join(", "),
+        };
+      })
+      .filter(Boolean)
       .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
     const totalCortesias = cortesias.reduce((s, c) => s + c.total, 0);
     const totalPiezasCortesias = cortesias.reduce((s, c) => s + c.piezas, 0);
@@ -903,7 +910,9 @@ export default function App() {
         supabase.from("cortes").select("fecha,turno,cajera,total,abierto_en").eq("sucursal", suc).order("fecha", { ascending: false }).limit(3),
       ]);
       const validos = (t.data || []).filter((x) => !x.cancelado);
-      const porM = (m) => validos.filter((x) => (x.metodo_pago || "efectivo") === m).reduce((s, x) => s + Number(x.total), 0);
+      const porM = (m) => m === "cortesia"
+        ? validos.reduce((s, x) => s + Number(x.cortesia_monto || (x.metodo_pago === "cortesia" ? x.total : 0) || 0), 0)
+        : validos.filter((x) => (x.metodo_pago || "efectivo") === m).reduce((s, x) => s + Number(x.total), 0);
       // desglose por turno del día operativo (según la hora de cada venta)
       const porTurno = { 1: { ventas: 0, total: 0 }, 2: { ventas: 0, total: 0 }, 3: { ventas: 0, total: 0 } };
       validos.forEach((x) => {
@@ -948,7 +957,9 @@ export default function App() {
         return;
       }
       const { data: prods } = await supabase.from("productos").select("nombre,codigo,stock,categoria").eq("sucursal", t.sucursal);
-      const porMetodoF = (m) => validos.filter((x) => (x.metodo_pago || "efectivo") === m).reduce((s, x) => s + Number(x.total), 0);
+      const porMetodoF = (m) => m === "cortesia"
+        ? validos.reduce((s, x) => s + Number(x.cortesia_monto || (x.metodo_pago === "cortesia" ? x.total : 0) || 0), 0)
+        : validos.filter((x) => (x.metodo_pago || "efectivo") === m).reduce((s, x) => s + Number(x.total), 0);
       // resumen por categoría principal (solo efectivo + transferencia)
       const prinDe = (it) => {
         const prod = (prods || []).find((p) => p.codigo === it.codigo || p.nombre === it.nombre);
@@ -958,8 +969,8 @@ export default function App() {
         return (cat && cat.principal) || principalDeSubcat(subcat) || CAT_EXTRAS;
       };
       const accCat = {};
-      validos.forEach((x) => { if ((x.metodo_pago || "efectivo") === "cortesia") return;
-        (x.items || []).forEach((it) => { const pr = prinDe(it); accCat[pr] = (accCat[pr] || 0) + Number(it.precio) * Number(it.cant); }); });
+      validos.forEach((x) => {
+        (x.items || []).forEach((it) => { if (it.cortesia) return; const pr = prinDe(it); accCat[pr] = (accCat[pr] || 0) + Number(it.precio) * Number(it.cant); }); });
       const ordenCat = [...CATEGORIAS_PRINCIPALES, CAT_EXTRAS];
       const porCategoria = Object.entries(accCat).sort((a, b) => ordenCat.indexOf(a[0]) - ordenCat.indexOf(b[0])).map(([nombre, total]) => ({ nombre, total }));
       const corte = {
@@ -1030,6 +1041,9 @@ export default function App() {
   };
   const setCant = (id, cant) =>
     setCart((c) => (cant <= 0 ? c.filter((x) => x.id !== id) : c.map((x) => (x.id === id ? { ...x, cant } : x))));
+  // marcar/desmarcar un renglón del carrito como cortesía (por artículo)
+  const toggleCortesiaItem = (id) =>
+    setCart((c) => c.map((x) => (x.id === id ? { ...x, cortesia: !x.cortesia } : x)));
 
   // ¿cuántas veces cabe el combo en el carrito? (según sus items y cantidades)
   const vecesEnCarrito = (combo) => {
@@ -1055,7 +1069,11 @@ export default function App() {
   }, [combos, cart]);
 
   // precio normal (suma de todos los items sin combos)
-  const totalNormal = cart.reduce((s, x) => s + x.precio * x.cant, 0);
+  // total "normal" = solo los artículos que SÍ se cobran (los de cortesía no suman)
+  const totalNormal = cart.reduce((s, x) => s + (x.cortesia ? 0 : x.precio * x.cant), 0);
+  // monto que representan los artículos marcados como cortesía (no entra a caja)
+  const totalCortesiaCarrito = cart.reduce((s, x) => s + (x.cortesia ? x.precio * x.cant : 0), 0);
+  const hayCortesiaEnCarrito = cart.some((x) => x.cortesia);
 
   // descuento total de los combos que la cajera CONFIRMÓ aplicar
   const descuentoCombos = useMemo(() => {
@@ -1170,13 +1188,21 @@ export default function App() {
         const catPrincipal = primer ? principalDeItem({ codigo: primer.codigo, nombre: primer.nombre }) : CAT_EXTRAS;
         return { nombre: combo.nombre, precio: Number(combo.precio), veces, descuento, categoria_principal: catPrincipal };
       }).filter(Boolean);
+      // Separar lo cobrado de lo regalado. El ticket cobra "total" (solo lo
+      // normal); los artículos de cortesía van marcados y su monto se guarda
+      // aparte. Si TODO fue cortesía, el método de pago del ticket es "cortesia".
+      const montoCortesia = cart.reduce((s, x) => s + (x.cortesia ? x.precio * x.cant : 0), 0);
+      const hayCortesia = montoCortesia > 0;
+      const todoCortesia = total === 0 && hayCortesia;
+      const metodoFinal = todoCortesia ? "cortesia" : metodo;
       const t = {
         sucursal, folio,
-        items: cart,
+        items: cart, // cada item lleva su flag .cortesia
         habitacion: habitacion === "mostrador" ? "Empleado/Mostrador" : `Habitación ${habitacion}`,
-        total,
-        metodo_pago: metodo,
-        cortesia_autoriza: metodo === "cortesia" ? autoriza : null,
+        total, // lo que SÍ se cobra (las cortesías no suman)
+        metodo_pago: metodoFinal,
+        cortesia_monto: hayCortesia ? montoCortesia : 0,
+        cortesia_autoriza: hayCortesia ? autoriza : null,
         combos_aplicados: combosDetalle.length ? combosDetalle : null,
         cajera: perfil.nombre, cajera_id: perfil.id, turno: turnoActual(), cancelado: false, corte_id: null,
       };
@@ -1443,8 +1469,8 @@ export default function App() {
   const resumenPorCategoria = (ticketsValidos) => {
     const acc = {};
     ticketsValidos.forEach((t) => {
-      if ((t.metodo_pago || "efectivo") === "cortesia") return; // cortesías no cuentan aquí
       (t.items || []).forEach((it) => {
+        if (it.cortesia) return; // los artículos de cortesía no cuentan como venta cobrada
         const pr = principalDeItem(it);
         acc[pr] = (acc[pr] || 0) + Number(it.precio) * Number(it.cant);
       });
@@ -1479,7 +1505,11 @@ export default function App() {
     const invSnapshot = (prodsFresco || []).map((p) => ({ nombre: p.nombre, codigo: p.codigo, stock: p.stock, categoria: p.categoria || null }));
     const lista = pend || [];
     const validos = lista.filter((t) => !t.cancelado);
-    const porMetodo = (m) => validos.filter((t) => (t.metodo_pago || "efectivo") === m).reduce((s, t) => s + Number(t.total), 0);
+    // efectivo/transferencia: suma lo COBRADO por ese método. cortesía: suma el
+    // monto de los artículos de cortesía de TODOS los tickets (incluso mixtos).
+    const porMetodo = (m) => m === "cortesia"
+      ? validos.reduce((s, t) => s + Number(t.cortesia_monto || (t.metodo_pago === "cortesia" ? t.total : 0) || 0), 0)
+      : validos.filter((t) => (t.metodo_pago || "efectivo") === m).reduce((s, t) => s + Number(t.total), 0);
     // datos del turno abierto: hora de apertura y el TURNO con que se abrió.
     // Usamos ese turno (no el de la hora de cierre) para que quede bien
     // identificado — ej. quien abre a las 11pm es T3 aunque cierre a las 7am.
@@ -2864,16 +2894,23 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
                   <thead><tr><th style={S.th}>Producto</th><th style={S.thC}>Cant.</th><th style={S.thR}>Precio</th><th style={S.thR}>Importe</th><th style={S.thC}></th></tr></thead>
                   <tbody>
                     {cart.map((it) => (
-                      <tr key={it.id}>
-                        <td style={S.td}>{it.nombre}<div style={S.tdCode}>{it.codigo}</div></td>
+                      <tr key={it.id} style={it.cortesia ? { background: "#FEF9C3" } : undefined}>
+                        <td style={S.td}>
+                          {it.nombre}
+                          {it.cortesia && <span style={{ marginLeft: 6, fontSize: 11, fontWeight: 800, color: "#92700A", background: "#FDE68A", borderRadius: 5, padding: "1px 6px" }}>🎁 CORTESÍA</span>}
+                          <div style={S.tdCode}>{it.codigo}</div>
+                        </td>
                         <td style={{ ...S.td, textAlign: "center" }}>
                           <button style={S.qtyBtn} onClick={(e) => { e.stopPropagation(); setCant(it.id, it.cant - 1); }}>−</button>
                           <span style={S.qty}>{it.cant}</span>
                           <button style={S.qtyBtn} onClick={(e) => { e.stopPropagation(); setCant(it.id, it.cant + 1); }}>+</button>
                         </td>
                         <td style={{ ...S.td, textAlign: "right" }}>{money(it.precio)}</td>
-                        <td style={{ ...S.td, textAlign: "right", fontWeight: 700 }}>{money(it.precio * it.cant)}</td>
-                        <td style={{ ...S.td, textAlign: "center" }}>
+                        <td style={{ ...S.td, textAlign: "right", fontWeight: 700, textDecoration: it.cortesia ? "line-through" : "none", color: it.cortesia ? "#92700A" : "inherit" }}>{money(it.precio * it.cant)}</td>
+                        <td style={{ ...S.td, textAlign: "center", whiteSpace: "nowrap" }}>
+                          <button style={{ ...S.qtyBtn, borderColor: it.cortesia ? "#B8860B" : "#D7DCE5", background: it.cortesia ? "#FDE68A" : "#fff" }}
+                            title={it.cortesia ? "Quitar cortesía (cobrar normal)" : "Marcar como cortesía (regalo)"}
+                            onClick={(e) => { e.stopPropagation(); toggleCortesiaItem(it.id); }}>🎁</button>{" "}
                           <button style={S.delBtn} onClick={(e) => { e.stopPropagation(); setCant(it.id, 0); }}>✕</button>
                         </td>
                       </tr>
@@ -2982,44 +3019,55 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
           <div style={{ ...S.modal, maxWidth: 440, textAlign: "center" }}>
             <div style={{ fontSize: 14, color: "#8A93A3", letterSpacing: 2 }}>TOTAL A COBRAR</div>
             <div style={{ fontSize: 52, fontWeight: 800, fontFamily: "ui-monospace, monospace", margin: "8px 0 4px" }}>{money(total)}</div>
-            <div style={{ fontSize: 13, color: "#8A93A3", marginBottom: 14 }}>{cart.reduce((s, x) => s + x.cant, 0)} artículo(s)</div>
+            <div style={{ fontSize: 13, color: "#8A93A3", marginBottom: 4 }}>{cart.reduce((s, x) => s + (x.cortesia ? 0 : x.cant), 0)} artículo(s) a cobrar</div>
+            {hayCortesiaEnCarrito && (
+              <div style={{ fontSize: 13, fontWeight: 700, color: "#92700A", background: "#FEF9C3", borderRadius: 8, padding: "6px 10px", marginBottom: 12 }}>
+                🎁 {cart.reduce((s, x) => s + (x.cortesia ? x.cant : 0), 0)} artículo(s) de cortesía ({money(totalCortesiaCarrito)}) — no se cobran
+              </div>
+            )}
 
             {!cortesiaVenta ? (
               <>
-                <div style={{ fontSize: 13, fontWeight: 700, color: "#556", marginBottom: 10 }}>¿Cómo paga el huésped?</div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                  <button style={{ ...S.payBtn, padding: "16px 10px", fontSize: 16, background: "#0E9F6E", opacity: guardandoVenta ? 0.5 : 1 }}
-                    disabled={guardandoVenta} onClick={() => registrarVenta("efectivo")}>
-                    💵 Efectivo
+                {/* Si TODO el carrito es cortesía, no hay dinero que cobrar: pide autorización directo */}
+                {totalNormal === 0 && hayCortesiaEnCarrito ? (
+                  <button style={{ ...S.payBtn, width: "100%", padding: "16px 10px", fontSize: 16, background: "#B8860B" }}
+                    onClick={() => setCortesiaVenta({ autoriza: "" })}>
+                    🎁 Continuar con la cortesía →
                   </button>
-                  <button style={{ ...S.payBtn, padding: "16px 10px", fontSize: 16, background: "#2563EB", opacity: guardandoVenta ? 0.5 : 1 }}
-                    disabled={guardandoVenta} onClick={() => registrarVenta("transferencia")}>
-                    🏦 Transferencia
-                  </button>
-                  <button style={{ ...S.payBtn, padding: "16px 10px", fontSize: 16, background: "#B8860B", gridColumn: "1 / -1", opacity: guardandoVenta ? 0.5 : 1 }}
-                    disabled={guardandoVenta} onClick={() => setCortesiaVenta({ autoriza: "" })}>
-                    🎁 Cortesía (no entra dinero)
-                  </button>
-                </div>
+                ) : (
+                  <>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: "#556", marginBottom: 10 }}>¿Cómo paga lo que se cobra?</div>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                      <button style={{ ...S.payBtn, padding: "16px 10px", fontSize: 16, background: "#0E9F6E", opacity: guardandoVenta ? 0.5 : 1 }}
+                        disabled={guardandoVenta} onClick={() => hayCortesiaEnCarrito ? setCortesiaVenta({ autoriza: "", metodo: "efectivo" }) : registrarVenta("efectivo")}>
+                        💵 Efectivo
+                      </button>
+                      <button style={{ ...S.payBtn, padding: "16px 10px", fontSize: 16, background: "#2563EB", opacity: guardandoVenta ? 0.5 : 1 }}
+                        disabled={guardandoVenta} onClick={() => hayCortesiaEnCarrito ? setCortesiaVenta({ autoriza: "", metodo: "transferencia" }) : registrarVenta("transferencia")}>
+                        🏦 Transferencia
+                      </button>
+                    </div>
+                  </>
+                )}
                 <button style={{ ...S.ghostBtn, marginTop: 14, width: "100%" }} onClick={() => { setConfirmVenta(false); setCortesiaVenta(null); }}>Regresar</button>
               </>
             ) : (
               <>
                 <div style={{ background: "#FEF9C3", borderRadius: 10, padding: "12px 14px", marginBottom: 12 }}>
-                  <div style={{ fontSize: 15, fontWeight: 800, color: "#92700A" }}>🎁 Cortesía</div>
-                  <div style={{ fontSize: 13, color: "#92700A", marginTop: 4 }}>El producto sale del inventario pero NO entra dinero a la caja. Requiere autorización.</div>
+                  <div style={{ fontSize: 15, fontWeight: 800, color: "#92700A" }}>🎁 Autorización de cortesía</div>
+                  <div style={{ fontSize: 13, color: "#92700A", marginTop: 4 }}>Los artículos de cortesía salen del inventario pero NO entran dinero. Requiere autorización.</div>
                 </div>
                 <label style={{ ...S.label, textAlign: "left" }}>¿Quién autoriza la cortesía? *</label>
                 <input style={S.input} value={cortesiaVenta.autoriza} autoFocus
                   placeholder="Nombre de quien autoriza (obligatorio)"
-                  onChange={(e) => setCortesiaVenta({ autoriza: e.target.value })}
-                  onKeyDown={(e) => { if (e.key === "Enter" && cortesiaVenta.autoriza.trim()) registrarVenta("cortesia", cortesiaVenta.autoriza.trim()); }} />
+                  onChange={(e) => setCortesiaVenta({ ...cortesiaVenta, autoriza: e.target.value })}
+                  onKeyDown={(e) => { if (e.key === "Enter" && cortesiaVenta.autoriza.trim()) registrarVenta(cortesiaVenta.metodo || "efectivo", cortesiaVenta.autoriza.trim()); }} />
                 <div style={{ ...S.modalActions, justifyContent: "center" }}>
                   <button style={S.ghostBtn} onClick={() => setCortesiaVenta(null)}>← Regresar</button>
                   <button style={{ ...S.payBtn, background: "#B8860B", opacity: (cortesiaVenta.autoriza.trim() && !guardandoVenta) ? 1 : 0.4 }}
                     disabled={!cortesiaVenta.autoriza.trim() || guardandoVenta}
-                    onClick={() => registrarVenta("cortesia", cortesiaVenta.autoriza.trim())}>
-                    {guardandoVenta ? "Guardando…" : "✓ Confirmar cortesía"}
+                    onClick={() => registrarVenta(cortesiaVenta.metodo || "efectivo", cortesiaVenta.autoriza.trim())}>
+                    {guardandoVenta ? "Guardando…" : "✓ Confirmar"}
                   </button>
                 </div>
               </>
