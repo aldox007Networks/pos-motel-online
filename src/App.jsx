@@ -241,6 +241,7 @@ export default function App() {
   const [scan, setScan] = useState("");
   const [flash, setFlash] = useState(null);
   const [confirmVenta, setConfirmVenta] = useState(false);
+  const [cortesiaVenta, setCortesiaVenta] = useState(null); // {autoriza} cuando se cobra como cortesía
   const [ticketListo, setTicketListo] = useState(null);
   const [guardandoVenta, setGuardandoVenta] = useState(false);
 
@@ -1141,7 +1142,10 @@ export default function App() {
   };
 
   /* ============ VENTA (solo efectivo, un clic) ============ */
-  const registrarVenta = async () => {
+  // Registra la venta con el método de pago elegido AL COBRAR (como los POS
+  // profesionales). metodo: "efectivo" | "transferencia" | "cortesia".
+  // Para cortesía, autoriza es obligatorio (quién la aprobó).
+  const registrarVenta = async (metodo = "efectivo", autoriza = null) => {
     if (!cart.length || guardandoVenta) return;
     setGuardandoVenta(true); setErrorMsg("");
     try {
@@ -1171,7 +1175,8 @@ export default function App() {
         items: cart,
         habitacion: habitacion === "mostrador" ? "Empleado/Mostrador" : `Habitación ${habitacion}`,
         total,
-        metodo_pago: "efectivo",
+        metodo_pago: metodo,
+        cortesia_autoriza: metodo === "cortesia" ? autoriza : null,
         combos_aplicados: combosDetalle.length ? combosDetalle : null,
         cajera: perfil.nombre, cajera_id: perfil.id, turno: turnoActual(), cancelado: false, corte_id: null,
       };
@@ -1198,7 +1203,7 @@ export default function App() {
         setErrorMsg("⚠ La venta se registró, pero NO se pudo descontar el inventario de: " + fallaron.join(", ") + ". Avisa al administrador para ajustar el stock de ese producto.");
       }
       setTickets((ts) => ts.some((x) => x.id === data.id) ? ts : [data, ...ts]);
-      setCart([]); setConfirmVenta(false); setTicketListo(data); setCombosAplicados([]);
+      setCart([]); setConfirmVenta(false); setCortesiaVenta(null); setTicketListo(data); setCombosAplicados([]);
       setHabitacion(null); // volver al panel de habitaciones
     } catch (err) {
       setErrorMsg("No se pudo registrar la venta: " + (err?.message || "sin conexión"));
@@ -2900,7 +2905,7 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
 
             <div style={S.totalBar}>
               <div>
-                <div style={S.totalLabel}>TOTAL (EFECTIVO)</div>
+                <div style={S.totalLabel}>TOTAL A COBRAR</div>
                 {descuentoCombos > 0 && (
                   <div style={{ fontSize: 13, color: "#8A93A3", textDecoration: "line-through" }}>{money(totalNormal)}</div>
                 )}
@@ -2974,16 +2979,51 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
       {/* ---------- confirmación de venta (solo total) ---------- */}
       {confirmVenta && (
         <div style={S.overlay} className="no-print" onClick={(e) => e.stopPropagation()}>
-          <div style={{ ...S.modal, maxWidth: 380, textAlign: "center" }}>
+          <div style={{ ...S.modal, maxWidth: 440, textAlign: "center" }}>
             <div style={{ fontSize: 14, color: "#8A93A3", letterSpacing: 2 }}>TOTAL A COBRAR</div>
             <div style={{ fontSize: 52, fontWeight: 800, fontFamily: "ui-monospace, monospace", margin: "8px 0 4px" }}>{money(total)}</div>
-            <div style={{ fontSize: 13, color: "#8A93A3", marginBottom: 6 }}>{cart.reduce((s, x) => s + x.cant, 0)} artículo(s) · pago en efectivo</div>
-            <div style={{ ...S.modalActions, justifyContent: "center" }}>
-              <button style={S.ghostBtn} onClick={() => setConfirmVenta(false)}>Regresar</button>
-              <button style={{ ...S.payBtn, opacity: guardandoVenta ? 0.5 : 1 }} disabled={guardandoVenta} onClick={registrarVenta}>
-                {guardandoVenta ? "Guardando…" : "✓ Confirmar venta"}
-              </button>
-            </div>
+            <div style={{ fontSize: 13, color: "#8A93A3", marginBottom: 14 }}>{cart.reduce((s, x) => s + x.cant, 0)} artículo(s)</div>
+
+            {!cortesiaVenta ? (
+              <>
+                <div style={{ fontSize: 13, fontWeight: 700, color: "#556", marginBottom: 10 }}>¿Cómo paga el huésped?</div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <button style={{ ...S.payBtn, padding: "16px 10px", fontSize: 16, background: "#0E9F6E", opacity: guardandoVenta ? 0.5 : 1 }}
+                    disabled={guardandoVenta} onClick={() => registrarVenta("efectivo")}>
+                    💵 Efectivo
+                  </button>
+                  <button style={{ ...S.payBtn, padding: "16px 10px", fontSize: 16, background: "#2563EB", opacity: guardandoVenta ? 0.5 : 1 }}
+                    disabled={guardandoVenta} onClick={() => registrarVenta("transferencia")}>
+                    🏦 Transferencia
+                  </button>
+                  <button style={{ ...S.payBtn, padding: "16px 10px", fontSize: 16, background: "#B8860B", gridColumn: "1 / -1", opacity: guardandoVenta ? 0.5 : 1 }}
+                    disabled={guardandoVenta} onClick={() => setCortesiaVenta({ autoriza: "" })}>
+                    🎁 Cortesía (no entra dinero)
+                  </button>
+                </div>
+                <button style={{ ...S.ghostBtn, marginTop: 14, width: "100%" }} onClick={() => { setConfirmVenta(false); setCortesiaVenta(null); }}>Regresar</button>
+              </>
+            ) : (
+              <>
+                <div style={{ background: "#FEF9C3", borderRadius: 10, padding: "12px 14px", marginBottom: 12 }}>
+                  <div style={{ fontSize: 15, fontWeight: 800, color: "#92700A" }}>🎁 Cortesía</div>
+                  <div style={{ fontSize: 13, color: "#92700A", marginTop: 4 }}>El producto sale del inventario pero NO entra dinero a la caja. Requiere autorización.</div>
+                </div>
+                <label style={{ ...S.label, textAlign: "left" }}>¿Quién autoriza la cortesía? *</label>
+                <input style={S.input} value={cortesiaVenta.autoriza} autoFocus
+                  placeholder="Nombre de quien autoriza (obligatorio)"
+                  onChange={(e) => setCortesiaVenta({ autoriza: e.target.value })}
+                  onKeyDown={(e) => { if (e.key === "Enter" && cortesiaVenta.autoriza.trim()) registrarVenta("cortesia", cortesiaVenta.autoriza.trim()); }} />
+                <div style={{ ...S.modalActions, justifyContent: "center" }}>
+                  <button style={S.ghostBtn} onClick={() => setCortesiaVenta(null)}>← Regresar</button>
+                  <button style={{ ...S.payBtn, background: "#B8860B", opacity: (cortesiaVenta.autoriza.trim() && !guardandoVenta) ? 1 : 0.4 }}
+                    disabled={!cortesiaVenta.autoriza.trim() || guardandoVenta}
+                    onClick={() => registrarVenta("cortesia", cortesiaVenta.autoriza.trim())}>
+                    {guardandoVenta ? "Guardando…" : "✓ Confirmar cortesía"}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
