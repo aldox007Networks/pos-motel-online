@@ -220,6 +220,8 @@ export default function App() {
   const [mermaModal, setMermaModal] = useState(null); // {producto?, cantidad, momento, nota}
   const [mermasPos, setMermasPos] = useState([]);
   const [ajusteModal, setAjusteModal] = useState(null); // {producto, fisico, motivo, nota} - ajuste de inventario por conteo
+  const [faltanteModal, setFaltanteModal] = useState(null); // {articulos:[{producto_id,nombre,codigo,cantidad}], nota, _busca}
+  const [reportesFaltantes, setReportesFaltantes] = useState([]); // reportes de faltantes para revisar
   const [procesando, setProcesando] = useState(false);
   const [cancelarModal, setCancelarModal] = useState(null); // {ticket, motivo, nota}
   const [verTicket, setVerTicket] = useState(null); // ticket a visualizar/imprimir desde el historial
@@ -366,7 +368,11 @@ export default function App() {
     setBootstrap(false); setLoginP("");
   };
 
-  const salir = async () => { await supabase.auth.signOut(); setCart([]); setPerfil(null); };
+  const salir = async () => {
+    // Confirmación: en pantalla táctil es fácil tocar por accidente.
+    if (!window.confirm("¿Cerrar sesión? Tendrás que volver a iniciar sesión para usar la caja.")) return;
+    await supabase.auth.signOut(); setCart([]); setPerfil(null);
+  };
 
   /* ============ CARGA DE DATOS ============ */
   const cargarDatos = useCallback(async (suc) => {
@@ -413,6 +419,7 @@ export default function App() {
     if (!error) setCategorias(data || []);
   }, []);
   useEffect(() => { if (perfil) cargarCategorias(); }, [perfil, cargarCategorias]);
+  useEffect(() => { if (perfil) cargarReportesFaltantes(); }, [perfil, sucursal, cargarReportesFaltantes]);
 
   const cargarCombos = useCallback(async (suc) => {
     const { data, error } = await supabase.from("combos").select("*").eq("sucursal", suc).order("nombre");
@@ -467,8 +474,25 @@ export default function App() {
 
   const guardarAlmProducto = async () => {
     if (!almForm.nombre) return;
+    if (procesando) return; // evita doble clic / doble alta
     let codigo = almForm.codigo.trim(), interno = almForm.interno;
     if (!codigo) { codigo = String(almSiguienteInterno); interno = true; }
+    setProcesando(true);
+    // Antes de dar de ALTA (no al editar), verificar contra la BASE si ya existe
+    // un producto con ese código o ese nombre. Así no se duplica aunque la
+    // pantalla no estuviera actualizada.
+    if (!almForm.id) {
+      const nombreTrim = almForm.nombre.trim();
+      const { data: yaExiste } = await supabase.from("almacen").select("id,nombre,codigo")
+        .or(`codigo.eq.${codigo},nombre.ilike.${nombreTrim}`).limit(1);
+      if (yaExiste && yaExiste.length > 0) {
+        const e = yaExiste[0];
+        setProcesando(false);
+        setErrorMsg(`⛔ Ya existe en el almacén: "${e.nombre}" (código ${e.codigo}). No se dio de alta de nuevo. Si quieres más stock, usa "Entrada" en ese producto.`);
+        cargarAlmacen(); // refresca para que lo veas en la lista
+        return;
+      }
+    }
     const p = {
       nombre: almForm.nombre.trim(), codigo, interno,
       stock: parseFloat(almForm.stock) || 0,
@@ -483,13 +507,19 @@ export default function App() {
       presentaciones: almForm.porcionado ? (almForm.presentaciones || []) : [],
     };
     if (almForm.id) {
-      const { data, error } = await supabase.from("almacen").update(p).eq("id", almForm.id).select().single();
-      if (error) { setErrorMsg("No se pudo guardar: " + error.message); return; }
-      setAlmacen((xs) => xs.map((x) => (x.id === almForm.id ? data : x)));
+      const { error } = await supabase.from("almacen").update(p).eq("id", almForm.id).select().single();
+      if (error) { setProcesando(false); setErrorMsg("No se pudo guardar: " + error.message); return; }
     } else {
-      const { data, error } = await supabase.from("almacen").insert(p).select().single();
-      if (error) { setErrorMsg("No se pudo guardar (¿código repetido?): " + error.message); return; }
-      setAlmacen((xs) => [...xs, data].sort((a, b) => a.nombre.localeCompare(b.nombre)));
+      const { error } = await supabase.from("almacen").insert(p).select().single();
+      if (error) {
+        setProcesando(false);
+        const dup = /duplicate|unique|uq_almacen/i.test(error.message || "");
+        setErrorMsg(dup
+          ? `⛔ Ya existe un producto con el código ${codigo} en el almacén. No se dio de alta de nuevo.`
+          : "No se pudo guardar: " + error.message);
+        cargarAlmacen();
+        return;
+      }
     }
     // Sincronizar la CATEGORÍA a los productos del mismo código en AMBOS moteles
     // (así, al clasificar en el almacén, se refleja en los inventarios sin trabajo doble)
@@ -499,7 +529,12 @@ export default function App() {
         setProducts((ps) => ps.map((x) => (x.codigo === p.codigo ? { ...x, categoria: p.categoria } : x)));
       }
     }
+    // RECARGA FRESCA de la base: la lista del almacén refleja de inmediato lo
+    // real (lo recién guardado aparece ya), sin depender del estado en memoria.
+    await cargarAlmacen();
     setAlmForm(null);
+    setProcesando(false);
+    setErrorMsg(almForm.id ? "✓ Producto actualizado." : "✓ Producto dado de alta en el almacén.");
   };
 
   // Sincronizar TODAS las categorías del almacén a los productos de ambos moteles (por código)
@@ -545,10 +580,10 @@ export default function App() {
         nota: (darBaja.nota || "").trim(), usuario: perfil.nombre,
       }).select().single();
       if (e1) throw e1;
-      // 2) descontar del almacén (atómico)
-      const { error: e2 } = await supabase.rpc("ajustar_stock_almacen", { p_id: p.id, p_delta: -cant });
+      // 2) descontar del almacén (atómico) — usamos el stock real devuelto
+      const { data: almNuevo, error: e2 } = await supabase.rpc("ajustar_stock_almacen", { p_id: p.id, p_delta: -cant });
       if (e2) throw e2;
-      setAlmacen((xs) => xs.map((x) => (x.id === p.id ? { ...x, stock: x.stock - cant } : x)));
+      setAlmacen((xs) => xs.map((x) => (x.id === p.id ? { ...x, stock: almNuevo != null ? Number(almNuevo) : x.stock - cant } : x)));
       if (bajaData) setBajas((bs) => [bajaData, ...bs]);
       setDarBaja(null);
       setErrorMsg(`✓ Baja registrada: ${cant} u de "${p.nombre}" (${motivo}).`);
@@ -615,9 +650,10 @@ export default function App() {
     }
     const cambiaCosto = costoNuevo !== costoAnterior;
 
-    // sumar stock de forma ATÓMICA (acepta decimales); el costo se actualiza aparte
-    const { error } = await supabase.rpc("ajustar_stock_almacen", { p_id: p.id, p_delta: porcionesEntran });
+    // sumar stock de forma ATÓMICA (acepta decimales); devuelve el stock real
+    const { data: almNuevo, error } = await supabase.rpc("ajustar_stock_almacen", { p_id: p.id, p_delta: porcionesEntran });
     if (error) { setErrorMsg("No se pudo registrar: " + error.message); return; }
+    const stockDespues = almNuevo != null ? Number(almNuevo) : stockAnterior + porcionesEntran;
     const updProd = {};
     if (cambiaCosto) updProd.costo = costoNuevo;
     if (p.porcionado && porcPaq > 0 && porcPaq !== Number(p.porciones_paquete)) updProd.porciones_paquete = porcPaq;
@@ -625,14 +661,14 @@ export default function App() {
 
     const ent = {
       producto_id: p.id, nombre: p.nombre, codigo: p.codigo, cantidad: porcionesEntran,
-      stock_anterior: stockAnterior, stock_nuevo: stockAnterior + porcionesEntran,
+      stock_anterior: stockAnterior, stock_nuevo: stockDespues,
       costo_unitario: costoNuevo, costo_anterior: costoAnterior, precio_venta: Number(p.precio_venta) || 0,
       paquetes, porciones_paquete: porcPaq, costo_paquete: costoPaq,
       presentacion: almResurtir.presentacion || null,
       usuario: perfil.nombre, nota: almResurtir.nota || "",
     };
     const { data } = await supabase.from("almacen_entradas").insert(ent).select().single();
-    setAlmacen((xs) => xs.map((x) => (x.id === p.id ? { ...x, stock: Number(x.stock) + porcionesEntran, ...updProd } : x)));
+    setAlmacen((xs) => xs.map((x) => (x.id === p.id ? { ...x, stock: stockDespues, ...updProd } : x)));
     if (data) setAlmacenEntradas((es) => [data, ...es]);
     setAlmResurtir(null);
   };
@@ -671,16 +707,18 @@ export default function App() {
         if (error) throw error;
         creado = true;
       }
-      // 2) descontar del almacén (atómico)
-      const { error: e2 } = await supabase.rpc("ajustar_stock_almacen", { p_id: p.id, p_delta: -cant });
+      // 2) descontar del almacén (atómico) — usamos el stock real devuelto
+      const { data: almNuevo, error: e2 } = await supabase.rpc("ajustar_stock_almacen", { p_id: p.id, p_delta: -cant });
       if (e2) throw e2;
+      const almAntes = Number(p.stock) || 0;
+      const almDespues = almNuevo != null ? Number(almNuevo) : almAntes - cant;
       // 3) registrar el traspaso
       const { data: tData } = await supabase.from("traspasos").insert({
         sucursal: suc, producto_id: p.id, nombre: p.nombre, codigo: p.codigo,
-        cantidad: cant, almacen_anterior: p.stock, almacen_nuevo: p.stock - cant,
+        cantidad: cant, almacen_anterior: almAntes, almacen_nuevo: almDespues,
         creado_en_pos: creado, usuario: perfil.nombre,
       }).select().single();
-      setAlmacen((xs) => xs.map((x) => (x.id === p.id ? { ...x, stock: x.stock - cant } : x)));
+      setAlmacen((xs) => xs.map((x) => (x.id === p.id ? { ...x, stock: almDespues } : x)));
       if (tData) { setTraspasos((ts) => [tData, ...ts]); setComprobTras({ ...tData, costo: p.costo, precio_venta: precioVenta }); }
       // si el destino es la sucursal que estoy viendo, recargar su inventario
       if (suc === sucursal) cargarDatos(sucursal);
@@ -1085,10 +1123,16 @@ export default function App() {
     return products.filter((p) => p.nombre.toLowerCase().includes(q)).slice(0, 6);
   }, [scan, products]);
 
+  // ¿este producto corresponde a este código? Revisa el código principal Y los
+  // códigos alternos (codigos_extra), para que un mismo producto se pueda escanear
+  // con cualquiera de sus códigos de barras (ej. Sabritas viejo y nuevo empaque).
+  const productoTieneCodigo = (p, code) =>
+    p.codigo === code || (Array.isArray(p.codigos_extra) && p.codigos_extra.includes(code));
+
   const onScanEnter = (e) => {
     if (e.key !== "Enter") return;
     const code = scan.trim(); if (!code) return;
-    const p = products.find((x) => x.codigo === code) || matches[0];
+    const p = products.find((x) => productoTieneCodigo(x, code)) || matches[0];
     if (p) addToCart(p);
     else { setFlash({ error: true, nombre: `Código "${code}" no encontrado` }); setTimeout(() => setFlash(null), 1800); }
     setScan("");
@@ -1136,15 +1180,18 @@ export default function App() {
       // un producto fallaba al descontarse (ej. id inválido o stock NULL) la
       // venta quedaba registrada pero el stock no bajaba, sin avisar a nadie.
       const fallaron = [];
+      const stockReal = {}; // id -> stock verdadero que devolvió la base
       for (const it of cart) {
-        const { error: eStk } = await supabase.rpc("ajustar_stock_producto", { p_id: it.id, p_delta: -it.cant });
+        // El RPC resta en la base y DEVUELVE el stock nuevo real. Guardamos ese
+        // valor y lo usamos como verdad, en vez de restar sobre memoria (que
+        // puede estar desfasada y causar descuadres/negativos entre turnos).
+        const { data: nuevoStock, error: eStk } = await supabase.rpc("ajustar_stock_producto", { p_id: it.id, p_delta: -it.cant });
         if (eStk) { fallaron.push(it.nombre); console.error("No se descontó stock de", it.nombre, it.id, eStk); }
+        else if (nuevoStock != null) stockReal[it.id] = Number(nuevoStock);
       }
-      setProducts((ps) => ps.map((p) => {
-        const it = cart.find((x) => x.id === p.id);
-        // solo actualizamos en pantalla los que SÍ se descontaron bien
-        return it && !fallaron.includes(it.nombre) ? { ...p, stock: p.stock - it.cant } : p;
-      }));
+      setProducts((ps) => ps.map((p) => (
+        stockReal[p.id] != null ? { ...p, stock: stockReal[p.id] } : p
+      )));
       if (fallaron.length) {
         setErrorMsg("⚠ La venta se registró, pero NO se pudo descontar el inventario de: " + fallaron.join(", ") + ". Avisa al administrador para ajustar el stock de ese producto.");
       }
@@ -1170,15 +1217,15 @@ export default function App() {
     if (cant > p.stock) { setErrorMsg("No puedes mermar más de lo que hay (disponible: " + p.stock + ")."); return; }
     setProcesando(true); setErrorMsg("");
     try {
-      // descontar del inventario del motel (atómico)
-      const { error } = await supabase.rpc("ajustar_stock_producto", { p_id: p.id, p_delta: -cant });
+      // descontar del inventario del motel (atómico) — usamos el stock real devuelto
+      const { data: nuevoStock, error } = await supabase.rpc("ajustar_stock_producto", { p_id: p.id, p_delta: -cant });
       if (error) throw error;
       // registrar la merma (auditoría)
       const { data } = await supabase.from("mermas_pos").insert({
         sucursal, producto_id: p.id, nombre: p.nombre, codigo: p.codigo,
         cantidad: cant, momento, nota: (mermaModal.nota || "").trim(), usuario: perfil.nombre,
       }).select().single();
-      setProducts((ps) => ps.map((x) => (x.id === p.id ? { ...x, stock: x.stock - cant } : x)));
+      setProducts((ps) => ps.map((x) => (x.id === p.id ? { ...x, stock: nuevoStock != null ? Number(nuevoStock) : x.stock - cant } : x)));
       if (data) setMermasPos((ms) => [data, ...ms]);
       setMermaModal(null);
       setErrorMsg(`✓ Merma registrada: ${cant} u de "${p.nombre}". Descontado del inventario.`);
@@ -1198,25 +1245,84 @@ export default function App() {
     const fisico = ajusteModal.fisico === "" || ajusteModal.fisico == null ? null : Number(ajusteModal.fisico);
     if (fisico == null || isNaN(fisico) || fisico < 0) { setErrorMsg("Indica la cantidad física real contada (0 o más)."); return; }
     if (!(ajusteModal.motivo || "").trim()) { setErrorMsg("Elige el motivo del ajuste."); return; }
-    const anterior = Number(p.stock) || 0;
-    const delta = fisico - anterior; // + sube, - baja
-    if (delta === 0) { setErrorMsg("El stock del sistema ya coincide con el físico. No hay nada que ajustar."); return; }
     setProcesando(true); setErrorMsg("");
     try {
-      // aplicar el ajuste de forma atómica sobre el valor real de la base
-      const { error } = await supabase.rpc("ajustar_stock_producto", { p_id: p.id, p_delta: delta });
+      // CRÍTICO: leer el stock REAL fresco de la base, no el de memoria. El ajuste
+      // debe dejar el stock EXACTAMENTE en el físico contado; si calculáramos el
+      // delta contra memoria desfasada, el resultado quedaría en otro número.
+      const { data: pFresco, error: eLeer } = await supabase.from("productos").select("stock").eq("id", p.id).single();
+      if (eLeer) throw eLeer;
+      const anterior = Number(pFresco?.stock) || 0;
+      const delta = fisico - anterior; // + sube, - baja, calculado contra el valor REAL
+      if (delta === 0) { setErrorMsg("El stock del sistema ya coincide con el físico (" + fisico + "). No hay nada que ajustar."); setProcesando(false); return; }
+      // aplicar el ajuste de forma atómica; el RPC devuelve el stock resultante
+      const { data: nuevoStock, error } = await supabase.rpc("ajustar_stock_producto", { p_id: p.id, p_delta: delta });
       if (error) throw error;
+      const quedo = nuevoStock != null ? Number(nuevoStock) : fisico;
       // registrar en auditoría
       await supabase.from("ajustes_inventario").insert({
         sucursal, producto_id: p.id, nombre: p.nombre, codigo: p.codigo,
-        stock_anterior: anterior, stock_nuevo: fisico, delta,
+        stock_anterior: anterior, stock_nuevo: quedo, delta,
         motivo: ajusteModal.motivo, nota: (ajusteModal.nota || "").trim(), usuario: perfil.nombre,
       });
-      setProducts((ps) => ps.map((x) => (x.id === p.id ? { ...x, stock: fisico } : x)));
+      setProducts((ps) => ps.map((x) => (x.id === p.id ? { ...x, stock: quedo } : x)));
       setAjusteModal(null);
-      setErrorMsg(`✓ Ajuste registrado: "${p.nombre}" pasó de ${anterior} a ${fisico} (${delta > 0 ? "+" : ""}${delta}). Queda en la auditoría.`);
+      setErrorMsg(`✓ Ajuste registrado: "${p.nombre}" pasó de ${anterior} a ${quedo} (${delta > 0 ? "+" : ""}${delta}). Queda en la auditoría.`);
     } catch (err) {
       setErrorMsg("No se pudo aplicar el ajuste: " + (err?.message || ""));
+    }
+    setProcesando(false);
+  };
+
+  /* ===== REPORTES DE FALTANTES (la cajera reporta, el admin revisa) ===== */
+  // Cargar los reportes: el admin ve todos; la cajera solo los suyos.
+  const cargarReportesFaltantes = useCallback(async () => {
+    let q = supabase.from("reportes_faltantes").select("*").eq("sucursal", sucursal).order("creado_en", { ascending: false }).limit(100);
+    if (!esAdmin && perfil) q = q.eq("reporta_id", perfil.id);
+    const { data } = await q;
+    if (data) setReportesFaltantes(data);
+  }, [sucursal, esAdmin, perfil]);
+
+  // Guardar un reporte de faltante. NO toca el stock: solo deja constancia
+  // para que el supervisor lo revise y, si procede, ajuste con ⚖️ Ajustar.
+  const enviarReporteFaltante = async () => {
+    if (procesando) return;
+    const arts = (faltanteModal?.articulos || []).filter((a) => Number(a.cantidad) > 0);
+    if (arts.length === 0) { setErrorMsg("Agrega al menos un artículo con su cantidad faltante."); return; }
+    setProcesando(true); setErrorMsg("");
+    try {
+      const { error } = await supabase.from("reportes_faltantes").insert({
+        sucursal, turno: turnoActual(), reporta_id: perfil.id, reporta: perfil.nombre,
+        articulos: arts.map((a) => ({ producto_id: a.producto_id, nombre: a.nombre, codigo: a.codigo, cantidad: Number(a.cantidad) })),
+        nota: (faltanteModal.nota || "").trim(), estado: "pendiente",
+      });
+      if (error) throw error;
+      setFaltanteModal(null);
+      await cargarReportesFaltantes();
+      setErrorMsg("✓ Faltante reportado. Queda registrado con tu nombre y hora para revisión del supervisor. (No cambia el inventario.)");
+    } catch (err) {
+      setErrorMsg("No se pudo enviar el reporte: " + (err?.message || ""));
+    }
+    setProcesando(false);
+  };
+
+  // El admin marca un reporte como revisado o descartado.
+  const resolverReporteFaltante = async (rep, estado) => {
+    if (procesando) return;
+    const resolucion = window.prompt(estado === "revisado"
+      ? "¿Qué hiciste con este faltante? (ej. ajustado con conteo físico, se cobró, etc.)"
+      : "¿Por qué se descarta este reporte?");
+    if (resolucion === null) return;
+    setProcesando(true);
+    try {
+      const { error } = await supabase.from("reportes_faltantes").update({
+        estado, resuelto_por: perfil.nombre, resuelto_en: new Date().toISOString(), resolucion: resolucion.trim(),
+      }).eq("id", rep.id);
+      if (error) throw error;
+      await cargarReportesFaltantes();
+      setErrorMsg(estado === "revisado" ? "✓ Reporte marcado como revisado." : "Reporte descartado.");
+    } catch (err) {
+      setErrorMsg("No se pudo actualizar: " + (err?.message || ""));
     }
     setProcesando(false);
   };
@@ -1263,9 +1369,12 @@ export default function App() {
       // 1) marcar el ticket como cancelado
       const { error } = await supabase.from("tickets").update({ cancelado: true }).eq("id", t.id);
       if (error) throw error;
-      // 2) devolver al inventario SOLO los empaquetados de fábrica (atómico)
+      // 2) devolver al inventario SOLO los empaquetados de fábrica (atómico).
+      //    Guardamos el stock real que devuelve la base para actualizar pantalla.
+      const stockRealCanc = {};
       for (const it of empaquetados) {
-        await supabase.rpc("ajustar_stock_producto", { p_id: it.id, p_delta: it.cant });
+        const { data: nuevoStock } = await supabase.rpc("ajustar_stock_producto", { p_id: it.id, p_delta: it.cant });
+        if (nuevoStock != null) stockRealCanc[it.id] = Number(nuevoStock);
       }
       // 3) nota de resguardo para los preparados
       const notaPrep = preparados.length
@@ -1280,10 +1389,9 @@ export default function App() {
         cajera_venta: t.cajera, usuario: perfil.nombre,
       }).select().single();
       setTickets((ts) => ts.map((x) => (x.id === t.id ? { ...x, cancelado: true } : x)));
-      setProducts((ps) => ps.map((p) => {
-        const it = empaquetados.find((x) => x.id === p.id);
-        return it ? { ...p, stock: p.stock + it.cant } : p;
-      }));
+      setProducts((ps) => ps.map((p) => (
+        stockRealCanc[p.id] != null ? { ...p, stock: stockRealCanc[p.id] } : p
+      )));
       if (cData) setCancelaciones((cs) => [cData, ...cs]);
       // si había preparados, mostrar la nota de procedimiento e imprimirla
       if (preparados.length) {
@@ -1351,6 +1459,13 @@ export default function App() {
     const { data: pend, error } = await supabase.from("tickets").select("*")
       .eq("sucursal", sucursal).is("corte_id", null);
     if (error) { setErrorMsg("No se pudo consultar: " + error.message); return; }
+    // Inventario FRESCO de la base (no el de memoria, que puede estar viejo).
+    // Así el "inventario que se entrega" refleja el stock REAL del momento del
+    // corte y es continuo entre un turno y el siguiente.
+    const { data: prodsFresco, error: ePr } = await supabase.from("productos")
+      .select("nombre,codigo,stock,categoria").eq("sucursal", sucursal);
+    if (ePr) { setErrorMsg("No se pudo leer el inventario: " + ePr.message); return; }
+    const invSnapshot = (prodsFresco || []).map((p) => ({ nombre: p.nombre, codigo: p.codigo, stock: p.stock, categoria: p.categoria || null }));
     const lista = pend || [];
     const validos = lista.filter((t) => !t.cancelado);
     const porMetodo = (m) => validos.filter((t) => (t.metodo_pago || "efectivo") === m).reduce((s, t) => s + Number(t.total), 0);
@@ -1372,7 +1487,7 @@ export default function App() {
       num_ventas: validos.length,
       cancelados: lista.length - validos.length,
       folios: lista.map((t) => t.folio).sort((a, b) => a - b),
-      inventario: products.map((p) => ({ nombre: p.nombre, codigo: p.codigo, stock: p.stock, categoria: p.categoria || null })),
+      inventario: invSnapshot,
       _sinVentas: lista.length === 0,
     };
     setCortePrevia(corte);
@@ -1391,6 +1506,10 @@ export default function App() {
         setTickets((ts) => ts.map((t) => (t.corte_id === null ? { ...t, corte_id: c.id } : t)));
       }
       await supabase.from("turnos_abiertos").delete().eq("sucursal", sucursal);
+      // recargar productos frescos de la base: así la pantalla del siguiente
+      // turno arranca con el stock REAL, no con el de memoria que pudo quedar viejo.
+      const { data: prodsFresco } = await supabase.from("productos").select("*").eq("sucursal", sucursal).order("nombre");
+      if (prodsFresco) setProducts(prodsFresco);
       setCortes((cs) => [c, ...cs]);
       setCortePrevia(null);
       setCorteVista(c); // ahora sí muestra el corte definitivo (imprimible)
@@ -1406,6 +1525,9 @@ export default function App() {
     const { data: pend, error } = await supabase.from("tickets").select("*")
       .eq("sucursal", sucursal).is("corte_id", null);
     if (error) { setErrorMsg("No se pudo consultar: " + error.message); return; }
+    // inventario fresco de la base, igual que el corte (no el de memoria)
+    const { data: prodsFresco } = await supabase.from("productos")
+      .select("nombre,codigo,stock,categoria").eq("sucursal", sucursal);
     const lista = pend || [];
     const validos = lista.filter((t) => !t.cancelado);
     setPreCorte({
@@ -1414,7 +1536,7 @@ export default function App() {
       total: validos.reduce((s, t) => s + Number(t.total), 0),
       num_ventas: validos.length,
       cancelados: lista.length - validos.length,
-      inventario: products.map((p) => ({ nombre: p.nombre, codigo: p.codigo, stock: p.stock, categoria: p.categoria || null })),
+      inventario: (prodsFresco || products).map((p) => ({ nombre: p.nombre, codigo: p.codigo, stock: p.stock, categoria: p.categoria || null })),
     });
   };
 
@@ -1595,6 +1717,7 @@ export default function App() {
       stock_min: parseInt(form.stock_min) || 0, stock_max: parseInt(form.stock_max) || 0,
       rapido: form.rapido, preparado: !!form.preparado, emoji: form.emoji || "📦",
       categoria: form.categoria || null,
+      codigos_extra: Array.isArray(form.codigos_extra) ? form.codigos_extra : [],
     };
     let guardado;
     if (form.id) {
@@ -1623,17 +1746,20 @@ export default function App() {
     if (!causa) { setErrorMsg("Escribe la causa de la eliminación."); return; }
     setProcesando(true); setErrorMsg("");
     try {
-      // 1) si tiene stock, regresarlo al almacén (emparejando por código)
-      if (p.stock > 0) {
+      // 1) si tiene stock, regresarlo al almacén (emparejando por código).
+      //    Leemos el stock REAL fresco para no regresar una cantidad equivocada.
+      const { data: pFresco } = await supabase.from("productos").select("stock").eq("id", p.id).single();
+      const stockReal = Number(pFresco?.stock) || 0;
+      if (stockReal > 0) {
         const { data: enAlm } = await supabase.from("almacen").select("*").eq("codigo", p.codigo).limit(1);
         if (enAlm && enAlm.length > 0) {
           const a = enAlm[0];
-          const { error: e1 } = await supabase.rpc("ajustar_stock_almacen", { p_id: a.id, p_delta: p.stock });
+          const { error: e1 } = await supabase.rpc("ajustar_stock_almacen", { p_id: a.id, p_delta: stockReal });
           if (e1) throw e1;
         } else {
           // no existe en almacén: crearlo con ese stock para no perder unidades
           const { error: e1 } = await supabase.from("almacen").insert({
-            nombre: p.nombre, codigo: p.codigo, interno: p.interno, stock: p.stock,
+            nombre: p.nombre, codigo: p.codigo, interno: p.interno, stock: stockReal,
             stock_min: p.stock_min || 0, stock_max: p.stock_max || 0, emoji: p.emoji,
             costo: 0, precio_venta: p.precio || 0,
           });
@@ -1641,7 +1767,7 @@ export default function App() {
         }
         // registrar el retorno
         await supabase.from("retornos").insert({
-          sucursal, nombre: p.nombre, codigo: p.codigo, cantidad: p.stock,
+          sucursal, nombre: p.nombre, codigo: p.codigo, cantidad: stockReal,
           causa, usuario: perfil.nombre,
         });
       }
@@ -1650,8 +1776,8 @@ export default function App() {
       if (e2) throw e2;
       setProducts((ps) => ps.filter((x) => x.id !== p.id));
       setEliminarPOS(null);
-      setErrorMsg(p.stock > 0
-        ? `✓ Producto eliminado. Se regresaron ${p.stock} u al almacén general.`
+      setErrorMsg(stockReal > 0
+        ? `✓ Producto eliminado. Se regresaron ${stockReal} u al almacén general.`
         : "✓ Producto eliminado.");
     } catch (err) {
       setErrorMsg("No se pudo eliminar: " + (err?.message || ""));
@@ -1685,8 +1811,8 @@ export default function App() {
         });
         if (e1) throw e1;
       }
-      // 2) descontar del inventario del motel (atómico, el producto SIGUE existiendo)
-      const { error: e2 } = await supabase.rpc("ajustar_stock_producto", { p_id: p.id, p_delta: -cant });
+      // 2) descontar del inventario del motel (atómico) — usamos el stock real devuelto
+      const { data: nuevoStock, error: e2 } = await supabase.rpc("ajustar_stock_producto", { p_id: p.id, p_delta: -cant });
       if (e2) throw e2;
       // 3) registrar el retorno con motivo + nota
       const motLabel = { sobrestock: "Sobrestock", mala_ubicacion: "Mala ubicación", reacomodo: "Reacomodo", baja_rotacion: "Baja rotación", otro: "Otro" }[motivo] || motivo;
@@ -1695,7 +1821,10 @@ export default function App() {
         sucursal, nombre: p.nombre, codigo: p.codigo, cantidad: cant,
         causa: causaFinal, usuario: perfil.nombre,
       });
-      setProducts((ps) => ps.map((x) => (x.id === p.id ? { ...x, stock: x.stock - cant } : x)));
+      setProducts((ps) => ps.map((x) => (x.id === p.id ? { ...x, stock: nuevoStock != null ? Number(nuevoStock) : x.stock - cant } : x)));
+      // recargar almacén para que su stock quede fresco tras el regreso
+      const { data: almFresco } = await supabase.from("almacen").select("*").order("nombre");
+      if (almFresco) setAlmacen(almFresco);
       setRegresarAlm(null);
       setErrorMsg(`✓ Se regresaron ${cant} u de "${p.nombre}" al almacén general.`);
     } catch (err) {
@@ -1708,15 +1837,16 @@ export default function App() {
     const cant = parseInt(resurtir.cantidad) || 0;
     if (cant <= 0) return;
     const p = resurtir.producto;
-    const { error } = await supabase.rpc("ajustar_stock_producto", { p_id: p.id, p_delta: cant });
+    const { data: nuevoStock, error } = await supabase.rpc("ajustar_stock_producto", { p_id: p.id, p_delta: cant });
     if (error) { setErrorMsg("No se pudo resurtir: " + error.message); return; }
+    const stockDespues = nuevoStock != null ? Number(nuevoStock) : (Number(p.stock) || 0) + cant;
     const ent = {
       sucursal, producto_id: p.id, nombre: p.nombre, cantidad: cant,
-      stock_anterior: p.stock, stock_nuevo: p.stock + cant,
+      stock_anterior: p.stock, stock_nuevo: stockDespues,
       usuario: perfil.nombre, nota: resurtir.nota || "",
     };
     const { data } = await supabase.from("entradas").insert(ent).select().single();
-    setProducts((ps) => ps.map((x) => (x.id === p.id ? { ...x, stock: x.stock + cant } : x)));
+    setProducts((ps) => ps.map((x) => (x.id === p.id ? { ...x, stock: stockDespues } : x)));
     if (data) setEntradas((es) => [data, ...es]);
     setResurtir(null);
   };
@@ -2455,23 +2585,38 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
             </div>
           )}
           <div style={{ flex: 1 }} />
-          <div style={{ textAlign: "right" }}>
-            <div style={{ fontSize: 15, fontWeight: 700 }}>{perfil.nombre} <span style={S.rolPill}>{rolLabel(perfil.rol)}</span></div>
-            <div style={{ fontSize: 12, color: "#B8C0D0" }}>
-              T{turnoActual()} · en línea · {agenteOk ? "🖨️ directa" : "🖨️ navegador"} ·{" "}
-              <button onClick={(e) => { e.stopPropagation(); salir(); }} style={S.linkBtn}>Cerrar sesión</button>
+          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            <div style={{ textAlign: "right" }}>
+              <div style={{ fontSize: 15, fontWeight: 700 }}>{perfil.nombre} <span style={S.rolPill}>{rolLabel(perfil.rol)}</span></div>
+              <div style={{ fontSize: 12, color: "#B8C0D0" }}>
+                T{turnoActual()} · en línea · {agenteOk ? "🖨️ directa" : "🖨️ navegador"}
+              </div>
             </div>
+            <button onClick={(e) => { e.stopPropagation(); salir(); }} style={S.salirBtn} title="Cerrar sesión">
+              ⎋ Salir
+            </button>
           </div>
         </div>
         {/* Fila inferior: navegación + corte de turno */}
         <div style={S.headerNav}>
           <nav style={S.nav}>
-            {tabs.map(([k, label]) => (
-              <button key={k} onClick={(e) => { e.stopPropagation(); setView(k); }}
-                style={{ ...S.navBtn, ...(view === k ? S.navBtnOn : {}) }}>{label}</button>
-            ))}
+            {tabs.map(([k, label]) => {
+              // badge de faltantes pendientes en el menú Inventario (solo admin)
+              const pend = esAdmin && k === "inventario" ? reportesFaltantes.filter((r) => r.estado === "pendiente").length : 0;
+              return (
+                <button key={k} onClick={(e) => { e.stopPropagation(); setView(k); }}
+                  style={{ ...S.navBtn, ...(view === k ? S.navBtnOn : {}), position: "relative" }}>
+                  {label}
+                  {pend > 0 && (
+                    <span style={{ position: "absolute", top: -6, right: -6, background: "#E11D48", color: "#fff", fontSize: 11, fontWeight: 800, minWidth: 18, height: 18, borderRadius: 9, display: "inline-flex", alignItems: "center", justifyContent: "center", padding: "0 5px", boxShadow: "0 1px 3px rgba(0,0,0,.3)" }}>
+                      {pend}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </nav>
-          <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+          <div style={{ marginLeft: "auto", display: "flex", gap: 8, alignItems: "center" }}>
             <button onClick={(e) => { e.stopPropagation(); cargarDatos(sucursal); cargarCategorias(); setErrorMsg("✓ Actualizado."); setTimeout(() => setErrorMsg(""), 1500); }}
               style={S.actualizarBtn} title="Traer los últimos cambios (productos, categorías, precios)">
               🔄 Actualizar
@@ -2480,6 +2625,9 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
               style={S.preCorteBtn} title="Arqueo rápido sin cerrar el turno">
               🔎 Pre-corte
             </button>
+            {/* Separador: aleja el Corte de turno (acción crítica) de los demás
+                botones para que no se toque por accidente en pantalla táctil. */}
+            <div style={{ width: 1, height: 28, background: "rgba(255,255,255,.2)", margin: "0 6px" }} />
             <button onClick={(e) => { e.stopPropagation(); cerrarTurno(); }}
               style={S.corteNavBtn} title="Generar el corte de todas las ventas del turno">
               🗂️ Corte de turno
@@ -2495,6 +2643,16 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
         </div>
       )}
       {cargando && <div style={S.loadBar} className="no-print">Sincronizando con la nube…</div>}
+      {/* Aviso visible al admin cuando hay faltantes pendientes por revisar */}
+      {esAdmin && view !== "inventario" && reportesFaltantes.some((r) => r.estado === "pendiente") && (
+        <div className="no-print" style={{ background: "#B45309", color: "#fff", padding: "10px 16px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, fontSize: 14, fontWeight: 600 }}>
+          <span>📋 Hay <b>{reportesFaltantes.filter((r) => r.estado === "pendiente").length}</b> reporte(s) de faltante por revisar.</span>
+          <button onClick={() => setView("inventario")}
+            style={{ background: "#fff", color: "#B45309", border: "none", borderRadius: 8, padding: "6px 14px", fontWeight: 800, cursor: "pointer", whiteSpace: "nowrap" }}>
+            Revisar ahora →
+          </button>
+        </div>
+      )}
 
       {/* ==================== MONITOREO (admin) ==================== */}
       {view === "monitoreo" && esAdmin && (
@@ -2636,6 +2794,10 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
           <button style={{ ...S.mostradorBtn, background: "#fff", color: "#E11D48", border: "2px solid #E11D48" }}
             onClick={(e) => { e.stopPropagation(); setMermaModal({ producto: null, cantidad: "", momento: "", nota: "", busq: "" }); }}>
             ⚠️ Reportar daño / merma de producto
+          </button>
+          <button style={{ ...S.mostradorBtn, background: "#fff", color: "#B45309", border: "2px solid #B45309" }}
+            onClick={(e) => { e.stopPropagation(); setFaltanteModal({ articulos: [], nota: "", _busca: "" }); }}>
+            📋 Reportar faltante de inventario
           </button>
           <div style={S.habGrid}>
             {Array.from({ length: marcaActiva.habitaciones }, (_, i) => i + 1).map((n) => (
@@ -3090,6 +3252,32 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
             </button>
           </div>
 
+          {/* Reportar faltante (al recibir el turno, si algo no cuadra) */}
+          <div style={{ ...S.card, marginTop: 16 }}>
+            <div style={S.cardTitle}>📋 Faltantes de inventario</div>
+            <div style={{ fontSize: 13, color: "#667", marginBottom: 10 }}>
+              Si al recibir tu turno encuentras que falta mercancía, repórtalo aquí. Queda registrado con tu nombre y la hora para que el supervisor lo revise. No cambia el inventario.
+            </div>
+            <button style={{ ...S.payBtn, background: "#B45309", width: "100%" }}
+              onClick={(e) => { e.stopPropagation(); setFaltanteModal({ articulos: [], nota: "", _busca: "" }); }}>
+              📋 Reportar un faltante
+            </button>
+            {reportesFaltantes.length > 0 && (
+              <div style={{ marginTop: 12 }}>
+                {reportesFaltantes.slice(0, 10).map((r) => (
+                  <div key={r.id} style={{ borderTop: "1px solid #EEF0F4", padding: "8px 0", fontSize: 13 }}>
+                    <span style={{ color: "#667" }}>{fechaLarga(r.creado_en)}</span>
+                    <span style={{ marginLeft: 8, fontSize: 10, fontWeight: 800, padding: "2px 7px", borderRadius: 6,
+                      background: r.estado === "pendiente" ? "#B45309" : r.estado === "revisado" ? "#0E9F6E" : "#8A93A3", color: "#fff" }}>
+                      {r.estado === "pendiente" ? "PENDIENTE" : r.estado === "revisado" ? "REVISADO" : "DESCARTADO"}
+                    </span>
+                    <div style={{ marginTop: 3 }}>{(r.articulos || []).map((a) => `${a.nombre} (${a.cantidad})`).join(", ")}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div style={{ ...S.card, marginTop: 16 }}>
             <div style={S.cardTitle}>Mis tickets del turno</div>
             <div style={{ fontSize: 13, color: "#8A93A3", marginBottom: 10 }}>Toca el método de pago de cada ticket para cambiarlo (efectivo, transferencia o cortesía) según cómo pagó el huésped.</div>
@@ -3142,6 +3330,45 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
       {/* ==================== INVENTARIO (admin) ==================== */}
       {view === "inventario" && esAdmin && (
         <div style={S.page} className="no-print">
+          {/* Reportes de faltantes levantados por las cajeras (para revisar) */}
+          {reportesFaltantes.length > 0 && (
+            <div style={{ ...S.card, marginBottom: 16, border: reportesFaltantes.some((r) => r.estado === "pendiente") ? "2px solid #B45309" : undefined }}>
+              <div style={S.cardTitle}>📋 Reportes de faltantes de las cajeras</div>
+              <div style={{ fontSize: 13, color: "#667", marginBottom: 10 }}>
+                Faltantes que reportaron las cajeras. Revísalos: si procede, corrige con ⚖️ Ajustar en el producto. Reportar no cambió el stock.
+              </div>
+              {reportesFaltantes.slice(0, 25).map((r) => (
+                <div key={r.id} style={{ border: "1px solid #EEF0F4", borderRadius: 8, padding: "10px 12px", marginBottom: 8, background: r.estado === "pendiente" ? "#FFF7ED" : "#F7F8FA" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                    <div>
+                      <b>{r.reporta}</b> · <span style={{ color: "#667" }}>{fechaLarga(r.creado_en)} · T{r.turno}</span>
+                      <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 800, padding: "2px 8px", borderRadius: 6,
+                        background: r.estado === "pendiente" ? "#B45309" : r.estado === "revisado" ? "#0E9F6E" : "#8A93A3", color: "#fff" }}>
+                        {r.estado === "pendiente" ? "PENDIENTE" : r.estado === "revisado" ? "REVISADO" : "DESCARTADO"}
+                      </span>
+                    </div>
+                    {r.estado === "pendiente" && (
+                      <div style={{ display: "flex", gap: 6, whiteSpace: "nowrap" }}>
+                        <button style={{ ...S.miniBtn, borderColor: "#0E9F6E", color: "#0E9F6E", fontWeight: 700 }} onClick={() => resolverReporteFaltante(r, "revisado")}>✓ Revisado</button>
+                        <button style={{ ...S.miniBtn, borderColor: "#8A93A3", color: "#8A93A3" }} onClick={() => resolverReporteFaltante(r, "descartado")}>Descartar</button>
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 14, marginTop: 6 }}>
+                    {(r.articulos || []).map((a, i) => (
+                      <span key={i} style={{ display: "inline-block", background: "#fff", border: "1px solid #E5E7EB", borderRadius: 6, padding: "2px 8px", marginRight: 6, marginBottom: 4 }}>
+                        {a.nombre}: <b style={{ color: "#B45309" }}>{a.cantidad}</b>
+                      </span>
+                    ))}
+                  </div>
+                  {r.nota && <div style={{ fontSize: 12, color: "#667", marginTop: 4 }}>Nota: {r.nota}</div>}
+                  {r.estado !== "pendiente" && r.resolucion && (
+                    <div style={{ fontSize: 12, color: "#0E7A54", marginTop: 4 }}>Resuelto por {r.resuelto_por}: {r.resolucion}</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           {/* Gestión de categorías (compartidas) */}
           <div style={{ ...S.card, marginBottom: 16 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
@@ -3247,24 +3474,8 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
             </tbody>
           </table>
 
-          <div style={{ ...S.card, marginTop: 16 }}>
-            <div style={S.cardTitle}>📥 Historial de resurtidos</div>
-            {entradas.length === 0 && <div style={S.emptyCart}>Aún no se registran entradas de mercancía.</div>}
-            <table style={S.table}>
-              <tbody>
-                {entradas.map((e) => (
-                  <tr key={e.id}>
-                    <td style={S.td}>{fechaLarga(e.fecha)}</td>
-                    <td style={S.td}>{e.nombre}</td>
-                    <td style={{ ...S.td, textAlign: "center" }}>+<b>{e.cantidad}</b> u</td>
-                    <td style={{ ...S.td, textAlign: "center", fontFamily: "monospace", fontSize: 12 }}>{e.stock_anterior} → {e.stock_nuevo}</td>
-                    <td style={S.td}>{e.usuario}</td>
-                    <td style={{ ...S.td, fontSize: 12, color: "#8A93A3" }}>{e.nota}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          {/* Historial de resurtidos retirado del inventario a petición del usuario.
+              El código se conserva comentado por si se requiere de vuelta. */}
         </div>
       )}
 
@@ -3387,6 +3598,42 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
             <label style={S.label}>Código de barras (vacío = genera el interno #{siguienteInterno})</label>
             <input style={S.input} value={form.codigo} placeholder={`Se generará el ${siguienteInterno} automáticamente`}
               onChange={(e) => setForm({ ...form, codigo: e.target.value, interno: false })} />
+            {/* Códigos alternos: para cuando el mismo producto llega con otro
+                código de barras (nuevo empaque, otro lote). Cualquiera lo escanea. */}
+            <label style={S.label}>Códigos alternos (otros códigos de barras del mismo producto)</label>
+            <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+              <input style={{ ...S.input, marginBottom: 0 }} value={form._codExtra || ""}
+                placeholder="Escanea o escribe otro código y pulsa Agregar"
+                onChange={(e) => setForm({ ...form, _codExtra: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter") return;
+                  e.preventDefault();
+                  const c = (form._codExtra || "").trim();
+                  if (!c) return;
+                  const lista = Array.isArray(form.codigos_extra) ? form.codigos_extra : [];
+                  if (c === form.codigo || lista.includes(c)) { setForm({ ...form, _codExtra: "" }); return; }
+                  setForm({ ...form, codigos_extra: [...lista, c], _codExtra: "" });
+                }} />
+              <button type="button" style={{ ...S.miniBtn, borderColor: "#0E9F6E", color: "#0E9F6E", fontWeight: 700, whiteSpace: "nowrap" }}
+                onClick={() => {
+                  const c = (form._codExtra || "").trim();
+                  if (!c) return;
+                  const lista = Array.isArray(form.codigos_extra) ? form.codigos_extra : [];
+                  if (c === form.codigo || lista.includes(c)) { setForm({ ...form, _codExtra: "" }); return; }
+                  setForm({ ...form, codigos_extra: [...lista, c], _codExtra: "" });
+                }}>+ Agregar</button>
+            </div>
+            {Array.isArray(form.codigos_extra) && form.codigos_extra.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+                {form.codigos_extra.map((c) => (
+                  <span key={c} style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "#EEF0F4", borderRadius: 6, padding: "4px 8px", fontSize: 13, fontFamily: "monospace" }}>
+                    {c}
+                    <button type="button" style={{ background: "none", border: "none", color: "#E11D48", cursor: "pointer", fontWeight: 800, fontSize: 14, padding: 0 }}
+                      onClick={() => setForm({ ...form, codigos_extra: form.codigos_extra.filter((x) => x !== c) })}>×</button>
+                  </span>
+                ))}
+              </div>
+            )}
             <div style={S.formRow}>
               <div style={{ flex: 1 }}><label style={S.label}>Precio *</label>
                 <input type="number" style={S.input} value={form.precio} onChange={(e) => setForm({ ...form, precio: e.target.value })} /></div>
@@ -4346,6 +4593,78 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
         </div>
       )}
 
+      {/* ---------- reporte de faltante de inventario (uno o varios artículos) ---------- */}
+      {faltanteModal && (() => {
+        const q = (faltanteModal._busca || "").trim().toLowerCase();
+        const sugeridos = q.length < 2 ? [] : products
+          .filter((p) => p.nombre.toLowerCase().includes(q) && !faltanteModal.articulos.some((a) => a.producto_id === p.id))
+          .slice(0, 6);
+        const agregar = (p) => setFaltanteModal({
+          ...faltanteModal, _busca: "",
+          articulos: [...faltanteModal.articulos, { producto_id: p.id, nombre: p.nombre, codigo: p.codigo, cantidad: "" }],
+        });
+        const setCant = (id, v) => setFaltanteModal({
+          ...faltanteModal,
+          articulos: faltanteModal.articulos.map((a) => (a.producto_id === id ? { ...a, cantidad: v } : a)),
+        });
+        const quitar = (id) => setFaltanteModal({
+          ...faltanteModal, articulos: faltanteModal.articulos.filter((a) => a.producto_id !== id),
+        });
+        return (
+        <div style={S.overlay} className="no-print">
+          <div style={{ ...S.modal, maxWidth: 520 }}>
+            <div style={S.modalTitle}>📋 Reportar faltante de inventario</div>
+            <div style={{ fontSize: 13, color: "#667", marginBottom: 10 }}>
+              Señala qué artículo(s) faltan y cuántos. Queda registrado con tu nombre y la hora para que el supervisor lo revise. <b>No cambia el inventario</b> — solo deja constancia.
+            </div>
+            <label style={S.label}>Busca el artículo faltante</label>
+            <input style={S.input} value={faltanteModal._busca || ""} autoFocus
+              placeholder="Escribe el nombre del producto…"
+              onChange={(e) => setFaltanteModal({ ...faltanteModal, _busca: e.target.value })} />
+            {sugeridos.length > 0 && (
+              <div style={{ border: "1px solid #EEF0F4", borderRadius: 8, marginBottom: 10, overflow: "hidden" }}>
+                {sugeridos.map((p) => (
+                  <div key={p.id} style={{ padding: "8px 10px", cursor: "pointer", borderBottom: "1px solid #F2F4F8", fontSize: 14 }}
+                    onClick={() => agregar(p)}>
+                    {p.emoji || "📦"} {p.nombre} <span style={{ color: "#8A93A3", fontSize: 12 }}>· sistema: {p.stock}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {faltanteModal.articulos.length > 0 && (
+              <div style={{ marginBottom: 10 }}>
+                <label style={S.label}>Artículos faltantes</label>
+                {faltanteModal.articulos.map((a) => (
+                  <div key={a.producto_id} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                    <span style={{ flex: 1, fontSize: 14 }}>{a.nombre}</span>
+                    <input type="number" style={{ ...S.input, marginBottom: 0, width: 90 }} value={a.cantidad}
+                      placeholder="Cant." onChange={(e) => setCant(a.producto_id, e.target.value)} />
+                    <button type="button" style={{ background: "none", border: "none", color: "#E11D48", cursor: "pointer", fontWeight: 800, fontSize: 18 }}
+                      onClick={() => quitar(a.producto_id)}>×</button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <label style={S.label}>Nota (opcional) — ¿qué crees que pasó?</label>
+            <input style={S.input} value={faltanteModal.nota}
+              placeholder="Ej. al recibir el turno ya faltaban…"
+              onChange={(e) => setFaltanteModal({ ...faltanteModal, nota: e.target.value })} />
+            <div style={{ fontSize: 12, color: "#8A93A3", marginTop: 4 }}>
+              Se guarda: tu nombre ({perfil.nombre}), fecha, hora y turno actual.
+            </div>
+            <div style={S.modalActions}>
+              <button style={S.ghostBtn} onClick={() => setFaltanteModal(null)}>Cancelar</button>
+              <button style={{ ...S.payBtn, background: "#B45309", opacity: (faltanteModal.articulos.some((a) => Number(a.cantidad) > 0) && !procesando) ? 1 : 0.4 }}
+                disabled={!faltanteModal.articulos.some((a) => Number(a.cantidad) > 0) || procesando}
+                onClick={enviarReporteFaltante}>
+                {procesando ? "Enviando…" : "📋 Enviar reporte"}
+              </button>
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+
       {/* ---------- ticket de daño / merma del motel ---------- */}
       {mermaModal && (
         <div style={S.overlay} className="no-print">
@@ -5138,6 +5457,7 @@ const S = {
   rolPill: { fontSize: 10, background: "#FCA311", color: "#14213D", padding: "1px 7px", borderRadius: 10, fontWeight: 800, textTransform: "uppercase", marginLeft: 4 },
   rolPillDark: { fontSize: 11, background: "#14213D", color: "#fff", padding: "3px 10px", borderRadius: 12, fontWeight: 700, textTransform: "uppercase" },
   linkBtn: { background: "none", border: "none", color: "#FCA311", cursor: "pointer", fontSize: 11, textDecoration: "underline", padding: 0 },
+  salirBtn: { background: "rgba(255,255,255,.08)", color: "#B8C0D0", border: "1px solid rgba(255,255,255,.18)", borderRadius: 8, padding: "8px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" },
   linkBtnDark: { background: "none", border: "none", color: "#14213D", cursor: "pointer", fontSize: 13, textDecoration: "underline", padding: 0, width: "100%" },
   errorBar: { background: "#FFF1F2", color: "#9F1239", padding: "10px 18px", fontSize: 14, borderBottom: "1px solid #FECDD3" },
   loadBar: { background: "#EFF6FF", color: "#1D4ED8", padding: "6px 18px", fontSize: 12 },
