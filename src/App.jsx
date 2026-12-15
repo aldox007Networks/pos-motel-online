@@ -838,10 +838,13 @@ export default function App() {
         folio: t.folio, fecha: t.fecha, habitacion: t.habitacion || "—",
         cajera: t.cajera, turno: t.turno, autoriza: t.cortesia_autoriza || "—",
         total: Number(t.total),
+        // cantidad de piezas regaladas en este ticket
+        piezas: (t.items || []).reduce((s, it) => s + Number(it.cant || 0), 0),
         items: (t.items || []).map((it) => `${it.cant}× ${it.nombre}`).join(", "),
       }))
       .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
     const totalCortesias = cortesias.reduce((s, c) => s + c.total, 0);
+    const totalPiezasCortesias = cortesias.reduce((s, c) => s + c.piezas, 0);
     return {
       total: validos.reduce((s, t) => s + Number(t.total), 0),
       numVentas: validos.length,
@@ -853,7 +856,7 @@ export default function App() {
       cortes: Object.values(porCorte).sort((a, b) => String(b.primera).localeCompare(String(a.primera))),
       categorias: Object.values(cats).filter((c) => Math.abs(c.importe) > 0.001)
         .sort((a, b) => ordenCat.indexOf(a.nombre) - ordenCat.indexOf(b.nombre)),
-      cortesias, totalCortesias,
+      cortesias, totalCortesias, totalPiezasCortesias,
     };
   }, [repTickets]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -5055,7 +5058,7 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
                       <table style={S.table}>
                         <thead><tr>
                           <th style={S.th}>Folio</th><th style={S.th}>Fecha / hora</th><th style={S.th}>Habitación</th>
-                          <th style={S.th}>Producto(s)</th><th style={S.th}>Cajera</th><th style={S.thC}>Turno</th>
+                          <th style={S.th}>Producto(s)</th><th style={S.thC}>Piezas</th><th style={S.th}>Cajera</th><th style={S.thC}>Turno</th>
                           <th style={S.th}>Autoriza</th><th style={S.thR}>Importe</th>
                         </tr></thead>
                         <tbody>
@@ -5065,6 +5068,7 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
                               <td style={S.td}>{fechaLarga(c.fecha)}</td>
                               <td style={{ ...S.td, fontWeight: 700 }}>{c.habitacion}</td>
                               <td style={{ ...S.td, fontSize: 12 }}>{c.items}</td>
+                              <td style={{ ...S.td, textAlign: "center", fontWeight: 700 }}>{c.piezas}</td>
                               <td style={S.td}>{c.cajera}</td>
                               <td style={{ ...S.td, textAlign: "center" }}>T{c.turno}</td>
                               <td style={S.td}>{c.autoriza}</td>
@@ -5073,7 +5077,9 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
                           ))}
                         </tbody>
                         <tfoot><tr>
-                          <td style={{ ...S.td, fontWeight: 800 }} colSpan={7}>TOTAL CORTESÍAS ({repCalc.cortesias.length})</td>
+                          <td style={{ ...S.td, fontWeight: 800 }} colSpan={4}>TOTAL CORTESÍAS ({repCalc.cortesias.length} ticket{repCalc.cortesias.length === 1 ? "" : "s"})</td>
+                          <td style={{ ...S.td, textAlign: "center", fontWeight: 800, color: "#B8860B" }}>{repCalc.totalPiezasCortesias}</td>
+                          <td style={S.td} colSpan={3}></td>
                           <td style={{ ...S.td, textAlign: "right", fontWeight: 800, color: "#B8860B" }}>{money(repCalc.totalCortesias)}</td>
                         </tr></tfoot>
                       </table>
