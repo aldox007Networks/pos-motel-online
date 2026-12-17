@@ -260,6 +260,9 @@ export default function App() {
   const [monitor, setMonitor] = useState(null);
 
   const scanRef = useRef(null);
+  // recuerda si ya se puso la pantalla inicial, para NO regresar a monitoreo/ventas
+  // cada vez que Supabase refresca el token de sesión (eso molestaba a la cajera).
+  const pantallaInicialPuesta = useRef(false);
   const esAdmin = perfil?.rol === "admin" || perfil?.rol === "propietario";
 
   /* ============ DETECTOR DE ACTUALIZACIÓN ============ */
@@ -336,7 +339,12 @@ export default function App() {
       }
       setPerfil(data);
       setSucursal(rolAdmin ? (SUC_ENV || "barcelona") : data.sucursal);
-      setView(rolAdmin ? "monitoreo" : "ventas");
+      // Solo cambiar de pantalla la PRIMERA vez (al iniciar sesión). En refrescos
+      // de token posteriores no tocamos la vista, para no interrumpir el trabajo.
+      if (!pantallaInicialPuesta.current) {
+        setView(rolAdmin ? "monitoreo" : "ventas");
+        pantallaInicialPuesta.current = true;
+      }
     })();
   }, [session]);
 
@@ -372,6 +380,7 @@ export default function App() {
   const salir = async () => {
     // Confirmación: en pantalla táctil es fácil tocar por accidente.
     if (!window.confirm("¿Cerrar sesión? Tendrás que volver a iniciar sesión para usar la caja.")) return;
+    pantallaInicialPuesta.current = false; // al volver a entrar, sí poner pantalla inicial
     await supabase.auth.signOut(); setCart([]); setPerfil(null);
   };
 
@@ -2595,10 +2604,7 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
   }
 
   const tabs = esAdmin
-    ? [["monitoreo", "🖥️ Monitoreo"], ["ventas", "🛒 Ventas"], ["tickets", "🧾 Tickets"], ["inventario", "📦 Inventario"], ["almacen", "🏬 Almacén"], ["reportes", "📊 Estadísticas"], ["cortes", "🗂️ Cortes"], ["usuarios", "👥 Usuarios"]]
-    // "📈 Reportes" (view "reportesdet") oculto temporalmente — se le harán cambios.
-    // El código de la vista sigue abajo intacto; para reactivarlo, vuelve a poner
-    // ["reportesdet", "📈 Reportes"] en la lista de arriba.
+    ? [["monitoreo", "🖥️ Monitoreo"], ["ventas", "🛒 Ventas"], ["tickets", "🧾 Tickets"], ["inventario", "📦 Inventario"], ["almacen", "🏬 Almacén"], ["reportes", "📊 Estadísticas"], ["reportesdet", "📈 Reportes"], ["cortes", "🗂️ Cortes"], ["usuarios", "👥 Usuarios"]]
     : [["ventas", "🛒 Ventas"], ["miresumen", "🧾 Mi resumen"]];
 
   const marcaActiva = SUCURSALES[sucursal];
