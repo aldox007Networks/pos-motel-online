@@ -1598,7 +1598,7 @@ export default function App() {
       { t: suc.nombre, align: "center", bold: true, size: 2 },
       { t: "PRE-CORTE / ARQUEO", align: "center", bold: true },
       { t: "(no cierra el turno)", align: "center" },
-      { t: fechaLarga(c.fecha), align: "center" },
+      { t: fechaLarga(c.abierto_en || c.fecha), align: "center" },
       { t: `${tn.nombre} (${tn.rango})`, align: "center" },
       { t: `Cajera: ${iniciales(c.cajera)}`, align: "center" },
       { hr: true },
@@ -2031,10 +2031,16 @@ export default function App() {
   const corteALineas = (c) => {
     const suc = SUCURSALES[c.sucursal];
     const tn = TURNOS.find((t) => t.n === c.turno) || TURNOS[0];
+    // Fecha del DÍA OPERATIVO al que pertenece el turno = la fecha de APERTURA.
+    // El turno nocturno abre a las 11pm de un día y cierra a las 7am del siguiente;
+    // administrativamente es el último turno del día en que ABRIÓ, así que el
+    // ticket muestra esa fecha, no la de cierre. (Cortes viejos sin abierto_en
+    // caen al c.fecha de siempre.)
+    const fechaCorte = c.abierto_en || c.fecha;
     const L = [
       { t: suc.nombre, align: "center", bold: true, size: 2 },
       { t: "CORTE DE CAJA (EFECTIVO)", align: "center", bold: true },
-      { t: fechaLarga(c.fecha), align: "center" },
+      { t: fechaLarga(fechaCorte), align: "center" },
       { t: `${tn.nombre} (${tn.rango})`, align: "center" },
       { t: `Cajera: ${iniciales(c.cajera)}`, align: "center" },
       { hr: true },
@@ -2357,7 +2363,7 @@ export default function App() {
       <div class="resumen">
         <div class="chip"><div class="k">Cajera</div><div class="v">${escHTML(c.cajera)}</div></div>
         <div class="chip"><div class="k">Turno</div><div class="v">${escHTML(tn ? tn.nombre : "T" + c.turno)}</div></div>
-        <div class="chip"><div class="k">Fecha del corte</div><div class="v" style="font-size:12px">${escHTML(fechaLarga(c.fecha))}</div></div>
+        <div class="chip"><div class="k">Fecha del corte</div><div class="v" style="font-size:12px">${escHTML(fechaLarga(c.abierto_en || c.fecha))}</div></div>
       </div>
       ${bloques}
       <div class="totbar">
@@ -3160,7 +3166,7 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
               <div style={{ textAlign: "center", fontWeight: 700 }}>CORTE DE CAJA (EFECTIVO)</div>
               <div style={{ textAlign: "center", fontSize: 11, fontWeight: 800, color: "#B45309" }}>— VISTA PREVIA —</div>
               <div style={{ textAlign: "center", fontSize: 11 }}>
-                {fechaLarga(cortePrevia.fecha)}<br />
+                {fechaLarga(cortePrevia.abierto_en || cortePrevia.fecha)}<br />
                 {(TURNOS.find((t) => t.n === cortePrevia.turno) || TURNOS[0]).nombre} ({(TURNOS.find((t) => t.n === cortePrevia.turno) || TURNOS[0]).rango})<br />
                 Cajera: {iniciales(cortePrevia.cajera)}
               </div>
@@ -3247,7 +3253,7 @@ VITE_SUCURSAL   (barcelona | amsterdam)`}
               <div style={{ textAlign: "center", fontWeight: 800, letterSpacing: 2 }}>{SUCURSALES[corteVista.sucursal].nombre}</div>
               <div style={{ textAlign: "center", fontWeight: 700 }}>CORTE DE CAJA (EFECTIVO)</div>
               <div style={{ textAlign: "center", fontSize: 11 }}>
-                {fechaLarga(corteVista.fecha)}<br />
+                {fechaLarga(corteVista.abierto_en || corteVista.fecha)}<br />
                 {(TURNOS.find((t) => t.n === corteVista.turno) || TURNOS[0]).nombre} ({(TURNOS.find((t) => t.n === corteVista.turno) || TURNOS[0]).rango})<br />
                 Cajera: {iniciales(corteVista.cajera)}
               </div>
