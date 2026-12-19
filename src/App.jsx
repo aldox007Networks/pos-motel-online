@@ -748,10 +748,21 @@ export default function App() {
     try {
       const desde = repDesde + "T00:00:00";
       const hasta = repHasta + "T23:59:59";
-      const { data, error } = await supabase.from("tickets").select("*")
-        .eq("sucursal", sucursal).gte("fecha", desde).lte("fecha", hasta)
-        .order("fecha", { ascending: true });
-      if (error) throw error;
+      // IMPORTANTE: Supabase devuelve máx 1000 filas por consulta. Si el periodo
+      // tiene más tickets, hay que traerlos POR BLOQUES (paginando con .range),
+      // o el reporte queda incompleto y da totales menores que un periodo más corto.
+      let data = [];
+      const BLOQUE = 1000;
+      for (let desdeFila = 0; ; desdeFila += BLOQUE) {
+        const { data: lote, error } = await supabase.from("tickets").select("*")
+          .eq("sucursal", sucursal).gte("fecha", desde).lte("fecha", hasta)
+          .order("fecha", { ascending: true })
+          .range(desdeFila, desdeFila + BLOQUE - 1);
+        if (error) throw error;
+        if (!lote || lote.length === 0) break;
+        data = data.concat(lote);
+        if (lote.length < BLOQUE) break; // último bloque
+      }
       // traer también las cancelaciones del periodo para mostrar el motivo
       const { data: canc } = await supabase.from("cancelaciones").select("*")
         .eq("sucursal", sucursal).gte("fecha", desde).lte("fecha", hasta);
